@@ -27,3 +27,4 @@ scripts/*.png
 frontend/storage-recovery-component.min.js
 .DS_Store
 Thumbs.db
+backend/staticfiles/
