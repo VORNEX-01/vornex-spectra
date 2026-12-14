@@ -211,6 +211,7 @@ def website_audit_crawl(request):
                     )
         return JsonResponse(_audit_json(audit, include_result=True), status=201)
     except WebsiteAuditError as exc:
+        logger.exception("Website crawl failed for audit %s (%s)", audit.id, exc.code)
         audit.status = WebsiteAudit.Status.FAILED
         audit.error_code = exc.code
         audit.completed_at = timezone.now()
