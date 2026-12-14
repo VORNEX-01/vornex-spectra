@@ -1,0 +1,3 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Vazirmatn:wght@300;400;500;600;700;800&display=swap');
+:root{font-family:'Vazirmatn',sans-serif;color:#f5f2ff;background:#090c15;font-synthesis:none;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;font-optical-sizing:auto}
+*{box-sizing:border-box}html,body,#root{margin:0;min-width:320px;min-height:100%;height:100%;width:100%}body{overflow:hidden}button,textarea,input{font:inherit}button{cursor:pointer}::selection{background:#a78bff66;color:#fff}

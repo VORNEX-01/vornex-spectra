@@ -1,0 +1,153 @@
+import json
+from unittest.mock import patch
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.urls import reverse
+from core.models import WebsiteAudit
+from core.ai.types import AIResponse
+
+
+class WebsiteAIAnalysisTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="ai-audit-owner", password="test-pass-12345")
+        self.client.force_login(self.user)
+        self.audit = WebsiteAudit.objects.create(
+            owner=self.user,
+            submitted_url="https://example.test/",
+            final_url="https://example.test/",
+            status=WebsiteAudit.Status.COMPLETED,
+            http_status=200,
+            result={
+                "observed_at": "2026-12-13T10:00:00+00:00",
+                "scope": "bounded passive sample",
+                "page_data": {"title": "Example", "h1_count": 0, "images_missing_alt": 2},
+                "page_summaries": [{
+                    "url": "https://example.test/",
+                    "title": "Example",
+                    "headings": ["Custom software for growing teams"],
+                    "paragraphs": ["We build custom e-commerce websites for independent retailers."],
+                    "calls_to_action": ["Book a consultation"],
+                    "navigation_labels": ["Services", "About"],
+                }],
+                "findings": [
+                    {"category": "seo", "severity": "medium", "title": "Missing H1",
+                     "description": "No H1 observed.", "business_impact": "May weaken page structure.",
+                     "recommendation": "Add a descriptive H1.", "confidence": 0.9},
+                    {"category": "accessibility", "severity": "low", "title": "Images missing alt",
+                     "description": "Two images lack alt text.", "business_impact": "Some users may miss image context.",
+                     "recommendation": "Add meaningful alt text.", "confidence": 0.85},
+                ],
+            },
+        )
+
+    @patch("core.ai_analysis_views.generate_text")
+    def test_provider_rate_limit_returns_retryable_http_429(self, generate):
+        from core.ai.exceptions import ProviderRateLimitError
+        generate.side_effect = ProviderRateLimitError("rate limited")
+        response = self.client.post(reverse("website-audit-ai-analysis", args=[self.audit.id]))
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json()["error"], "ai_rate_limited")
+
+    @patch("core.ai_analysis_views.generate_text")
+    def test_analysis_is_limited_to_valid_audit_finding_references(self, generate):
+        generate.return_value = AIResponse(
+            text=json.dumps({
+                "executive_summary": "Two actionable observations.",
+                "overall_assessment": "mixed",
+                "opportunities": [
+                    {"finding_indexes": [0], "priority": "high", "title": "Clarify page heading",
+                     "evidence": "No H1 was observed.", "business_implication": "May reduce clarity.",
+                     "recommended_action": "Add a descriptive H1.", "service_fit": "seo",
+                     "effort": "low", "priority_reason": "This blocks the page's primary hierarchy.",
+                     "confidence_reason": "The missing H1 is directly observed; commercial impact remains uncertain.",
+                     "outreach_angle": "Ask whether the heading structure is a current priority.", "confidence": 0.9},
+                    {"finding_indexes": [99], "priority": "high", "title": "Invented issue",
+                     "evidence": "Not grounded", "business_implication": "Unknown",
+                     "recommended_action": "Unknown", "service_fit": "unknown", "confidence": 0.9},
+                ],
+                "company_snapshot": [
+                    {"field": "products_services", "claim": "The company builds e-commerce websites.",
+                     "source_url": "https://example.test/",
+                     "supporting_quote": "We build custom e-commerce websites for independent retailers."},
+                    {"field": "target_audience", "claim": "They sell to everyone.",
+                     "source_url": "https://example.test/", "supporting_quote": "This quote does not exist on the website."},
+                ],
+                "limitations": ["One bounded page sample."],
+                "next_step": "Review the heading structure.",
+            }),
+            provider="gemini", model="gemini-3.8-flash",
+        )
+        response = self.client.post(reverse("website-audit-ai-analysis", args=[self.audit.id]))
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(len(payload["opportunities"]), 1)
+        self.assertEqual(payload["opportunities"][0]["finding_indexes"], [0])
+        self.assertEqual(payload["model"], "gemini-3.8-flash")
+        self.assertEqual(payload["opportunities"][0]["effort"], "low")
+        self.assertEqual(payload["opportunities"][0]["priority_reason"], "This blocks the page's primary hierarchy.")
+        self.assertIn("commercial impact remains uncertain", payload["opportunities"][0]["confidence_reason"])
+        self.assertEqual(len(payload["company_snapshot"]), 1)
+        self.assertEqual(payload["company_snapshot"][0]["supporting_quote"], "We build custom e-commerce websites for independent retailers.")
+        self.assertIn("site_content", generate.call_args.args[0])
+        self.assertEqual(generate.call_args.kwargs["task"], "website_opportunity_analysis")
+        self.audit.refresh_from_db()
+        self.assertIn("ai_analysis", self.audit.result)
+        self.assertEqual(len(self.audit.result["ai_analysis"]["opportunities"]), 1)
+
+    @patch("core.ai_analysis_views.generate_text")
+    def test_visual_review_uses_saved_screenshot_attachment(self, generate):
+        from django.core.files.base import ContentFile
+        # Valid 1x1 transparent PNG used only to verify the multimodal attachment path.
+        import base64
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2sAAAAASUVORK5CYII="
+        )
+        self.audit.screenshot.save("visual-test.png", ContentFile(png), save=True)
+        self.audit.mobile_screenshot.save("visual-test-mobile.png", ContentFile(png), save=True)
+        generate.return_value = AIResponse(
+            text=json.dumps({
+                "executive_summary": "بررسی محدود بصری.",
+                "overall_assessment": "mixed",
+                "opportunities": [],
+                "company_snapshot": [],
+                "visual_summary": "تصاویر دسکتاپ و موبایل بررسی شدند.",
+                "visual_review": [{
+                    "category": "visual_hierarchy",
+                    "severity": "medium",
+                    "viewport": "desktop",
+                    "page_url": "https://example.test/",
+                    "location": "ناحیه بالای صفحه",
+                    "observation": "عنوان اصلی در تصویر از سایر متن‌ها متمایز نیست.",
+                    "user_impact": "ممکن است اسکن سریع صفحه دشوارتر شود.",
+                    "recommendation": "اندازه و وزن عنوان اصلی را تقویت کنید.",
+                    "confidence": 0.82,
+                }],
+                "limitations": [],
+                "next_step": "بازبینی دستی صفحه.",
+            }),
+            provider="gemini", model="gemini-3.8-flash",
+        )
+        response = self.client.post(reverse("website-audit-ai-analysis", args=[self.audit.id]))
+        self.assertEqual(response.status_code, 200)
+        attachments = generate.call_args.kwargs["attachments"]
+        self.assertEqual(len(attachments), 2)
+        self.assertEqual(attachments[0].mime_type, "image/png")
+        self.assertEqual(attachments[1].mime_type, "image/png")
+        self.assertEqual(response.json()["visual_review"][0]["category"], "visual_hierarchy")
+        self.assertEqual(response.json()["visual_review_status"], "completed")
+        self.audit.refresh_from_db()
+        self.assertEqual(self.audit.result["ai_analysis"]["visual_review"][0]["severity"], "medium")
+
+    def test_analysis_rejects_another_owners_audit(self):
+        other = get_user_model().objects.create_user(username="other-ai-audit", password="test-pass-12345")
+        self.client.force_login(other)
+        response = self.client.post(reverse("website-audit-ai-analysis", args=[self.audit.id]))
+        self.assertEqual(response.status_code, 404)
+
+    @patch("core.ai_analysis_views.generate_text")
+    def test_analysis_requires_completed_audit(self, generate):
+        self.audit.status = WebsiteAudit.Status.RUNNING
+        self.audit.save(update_fields=["status"])
+        response = self.client.post(reverse("website-audit-ai-analysis", args=[self.audit.id]))
+        self.assertEqual(response.status_code, 409)
+        generate.assert_not_called()

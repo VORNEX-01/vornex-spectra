@@ -1,0 +1,61 @@
+# VORNEX SPECTRA
+
+Private, owner-operated AI execution workspace for VORNEX international client acquisition. SPECTRA is not a public SaaS and is not intended to be merely a chatbot.
+
+## What is implemented
+
+- Django 6.1 / Django REST Framework backend.
+- React 19 / TypeScript / Vite frontend.
+- Owner login/logout with CSRF-protected session requests and login throttling.
+- Gemini AI gateway with two selectable models that passed real generation smoke tests: gemini-3.8-flash (default) and gemini-3.5-flash-lite.
+- Persisted conversations, per-conversation model selection, streaming responses, rolling summaries, and private attachments scoped to their originating conversation.
+- Prospect CRM with evidence, findings, company intelligence, outreach drafts, interactions, outcomes, and controlled CSV import.
+- Opt-in AI-assisted company-intelligence extraction. Suggestions require selected evidence, quote grounding, and owner review before saving.
+- Passive Playwright website inspection, bounded same-host crawling, robots/sitemap-aware URL handling, selected SEO/accessibility/performance signals, private screenshots, and HTML/JSON/Markdown report exports.\n- Assistant-first website review: enter a URL directly on the home screen or in chat; SPECTRA performs a bounded crawl, captures visible page context, and returns quote-grounded company context, ranked opportunities, effort estimates, and practical next actions.
+- Owner-scoped saved audit history; previous reports reopen without rescanning. HTML/Markdown exports include both technical findings and persisted AI business analysis.
+- Explicit, deterministic Opportunity Score v1. This is a technical-opportunity prioritization heuristic, not a probability of sale.
+- Owner Profile Memory, editable Strategy Memory, and descriptive Outcome Analytics.
+- Responsive near-black editorial workbench with restrained blue accents, RTL/LTR support, contextual Persian help, and accessible top-edge notifications.
+
+## Current limitations
+
+- Lead discovery remains controlled/manual through CSV intake and owner-directed source review. No unattended LinkedIn scraping or third-party crawling.
+- Website analysis is bounded and passive; it is not a penetration test, full Lighthouse run, or complete WCAG conformance audit.
+- Only the two smoke-tested Gemini models are selectable. OpenAI/GPT-6, Claude, DeepSeek, Groq and image generation are not connected.
+- Outreach is draft-only; SPECTRA does not send messages.
+- Outcome analytics are descriptive, not causal or predictive.
+- The owner profile's suggested values remain a draft until the owner reviews, saves, and confirms them. Profile editing and manual Strategy Memory are optional secondary workflows.
+- No production deployment has been performed.
+
+## Stack
+
+- Backend: Python 3.12, Django 6.1, Django REST Framework.
+- Frontend: React 19, TypeScript, Vite 8.
+- Browser automation: Playwright.
+- Local database: SQLite.
+- Production database: PostgreSQL required by non-debug settings.
+- AI: Google Gemini API, default model gemini-3.8-flash.
+
+## Local development
+
+1. Create a local .env file from .env.example.
+2. Keep GEMINI_API_KEY only in the backend environment; never put it in frontend variables, Git, screenshots, or chat.
+3. Install backend requirements and frontend dependencies.
+4. Apply migrations and create the private owner account with Django createsuperuser.
+5. Start Django and Vite development servers.
+
+The local development URLs are http://127.0.0.1:8000/ and http://127.0.0.1:5173/.
+
+## Documentation
+
+- [Current project status](PROJECT_STATUS.md)
+- [Product charter](docs/PRODUCT_CHARTER.md)
+- [Architecture](docs/ARCHITECTURE.md)\n- [AI analysis workflow and guardrails](docs/AI_ANALYSIS.md)
+- [Opportunity Score methodology](docs/OPPORTUNITY_SCORING.md)
+- [Deployment readiness and release gates](docs/DEPLOYMENT_READINESS.md)
+
+## Deployment status
+
+Public deployment is intentionally blocked until the hosting provider, public domain, TLS/reverse-proxy topology, PostgreSQL, private file storage, backups, exact CORS/CSRF origins, and final security review are confirmed. Non-debug settings fail closed unless PostgreSQL and its required connection settings are explicitly provided. Do not enable HSTS subdomain coverage or preload until every affected hostname is confirmed HTTPS-only.
+
+No paid services, public release, outbound outreach, or external publishing should occur without explicit owner approval.
