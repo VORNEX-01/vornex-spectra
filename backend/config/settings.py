@@ -95,6 +95,8 @@ CORS_ALLOWED_ORIGINS = [
         "CORS_ALLOWED_ORIGINS", "http://localhost:5173" if DEBUG else ""
     ).split(",") if origin.strip()
 ]
+CORS_ALLOW_CREDENTIALS = True
+
 _csrf_trusted_origins = os.getenv("CSRF_TRUSTED_ORIGINS", "").strip()
 if DEBUG and not _csrf_trusted_origins:
     _csrf_trusted_origins = "http://localhost:5173,http://127.0.0.1:5173"
@@ -102,8 +104,8 @@ CSRF_TRUSTED_ORIGINS = [
     origin.strip() for origin in _csrf_trusted_origins.split(",") if origin.strip()
 ]
 
-# Secure browser defaults for non-debug deployments. HSTS and HTTPS redirects
-# remain explicit deployment settings because TLS termination varies by host.
+# Secure browser defaults for non-debug deployments. Cross-origin frontend/API
+# requests require SameSite=None so session and CSRF cookies can be sent.
 CACHES = {
     "default": (
         {
@@ -124,8 +126,8 @@ CACHES = {
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
 SESSION_COOKIE_HTTPONLY = True
-SESSION_COOKIE_SAMESITE = "Lax"
-CSRF_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SAMESITE = "None" if not DEBUG else "Lax"
+CSRF_COOKIE_SAMESITE = "None" if not DEBUG else "Lax"
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "same-origin"
 X_FRAME_OPTIONS = "DENY"
