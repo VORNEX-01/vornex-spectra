@@ -4,11 +4,15 @@ import socket
 import ssl
 import xml.etree.ElementTree as ET
 import os
+import logging
 import fnmatch
 from urllib.parse import parse_qsl, urlsplit, urlunsplit, urljoin, urldefrag
 
 from django.utils import timezone
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
+
+
+logger = logging.getLogger(__name__)
 
 
 class WebsiteAuditError(Exception):
@@ -1007,6 +1011,7 @@ def inspect_website_crawl(raw_url, max_pages=8, timeout_ms=20000):
                     if len(visited) + len(queue) < max_pages:
                         queue.append(normalized)
         except WebsiteAuditError as exc:
+            logger.exception("Website page inspection failed (%s)", exc.code)
             pages.append({
                 "url": current_url, "final_url": None, "http_status": None,
                 "title": "", "finding_count": 0, "status": "failed",
