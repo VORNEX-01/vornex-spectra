@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -62,39 +63,13 @@ TEMPLATES = [{
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-DB_ENGINE = os.getenv("DB_ENGINE", "sqlite").strip().lower()
-if DB_ENGINE not in {"sqlite", "postgres"}:
-    raise ImproperlyConfigured("DB_ENGINE must be either sqlite or postgres.")
-if not DEBUG and DB_ENGINE != "postgres":
-    raise ImproperlyConfigured("DB_ENGINE must be postgres when DEBUG is false.")
-
-if DB_ENGINE == "postgres":
-    _required_db_settings = ("DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST")
-    _missing_db_settings = [
-        name for name in _required_db_settings if not os.getenv(name, "").strip()
-    ]
-    if not DEBUG and _missing_db_settings:
-        raise ImproperlyConfigured(
-            "Production PostgreSQL settings are incomplete: "
-            + ", ".join(_missing_db_settings)
-        )
-
-if DB_ENGINE == "postgres":
-    DATABASES = {"default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.getenv("DB_NAME", ""),
-        "USER": os.getenv("DB_USER", ""),
-        "PASSWORD": os.getenv("DB_PASSWORD", ""),
-        "HOST": os.getenv("DB_HOST", ""),
-        "PORT": os.getenv("DB_PORT", "5432"),
-        "CONN_MAX_AGE": 60,
-        "OPTIONS": {"sslmode": os.getenv("DB_SSLMODE", "require")},
-    }}
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if not DEBUG and not DATABASE_URL:
+    raise ImproperlyConfigured("DATABASE_URL must be configured when DEBUG is false.")
+if DATABASE_URL:
+    DATABASES = {"default": dj_database_url.parse(DATABASE_URL, conn_max_age=60, ssl_require=not DEBUG)}
 else:
-    DATABASES = {"default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-    }}
+    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},

@@ -23,9 +23,7 @@ A placeholder-only production environment template is provided in .env.productio
 - DJANGO_DEBUG=false
 - DJANGO_SECRET_KEY: newly generated high-entropy secret stored only in the host secret manager.
 - DJANGO_ALLOWED_HOSTS: exact production hostnames, comma-separated.
-- DB_ENGINE=postgres
-- DB_NAME, DB_USER, DB_PASSWORD, DB_HOST: all required and non-empty.
-- DB_PORT and DB_SSLMODE: use the database provider's documented values.
+- DATABASE_URL: required PostgreSQL connection URI from the managed Neon database; use Neon's pooled connection string with sslmode=require.
 - CORS_ALLOWED_ORIGINS: exact frontend origins only; leave empty for same-origin deployment.
 - CSRF_TRUSTED_ORIGINS: exact HTTPS origins that submit session-authenticated requests.
 - DJANGO_SECURE_SSL_REDIRECT=true only after confirming proxy/TLS topology and health-check behavior.
