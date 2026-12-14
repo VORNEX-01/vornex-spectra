@@ -1,4 +1,5 @@
 import json
+import logging
 from decimal import Decimal
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -11,6 +12,8 @@ from django.views.decorators.http import require_http_methods
 from core.models import Prospect, ProspectEvidence, ProspectFinding, WebsiteAudit
 from core.website_audit import WebsiteAuditError, inspect_website, inspect_website_crawl, validate_target_url
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+logger = logging.getLogger(__name__)
 
 
 def _owner_filter(request):
@@ -215,6 +218,7 @@ def website_audit_crawl(request):
         return _error({"code": exc.code, "message": exc.message}, exc.status)
     except Exception:
         audit.status = WebsiteAudit.Status.FAILED
+        logger.exception("Website crawl failed for audit %s", audit.id)
         audit.error_code = "crawl_failed"
         audit.completed_at = timezone.now()
         audit.save(update_fields=["status", "error_code", "completed_at", "updated_at"])
