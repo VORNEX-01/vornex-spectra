@@ -1,6 +1,7 @@
 import os
 import re
 import logging
+import time
 from django.core.cache import cache
 from google import genai
 from google.genai import types
@@ -15,7 +16,7 @@ logger = logging.getLogger(__name__)
 class GeminiProvider(AIProvider):
     name = "gemini"
 
-    MODEL_FALLBACKS = {"gemini-3.8-flash": "gemini-3.5-flash-lite"}
+    MODEL_FALLBACKS = {"gemini-3.8-flash": "gemini-3.5-flash-lite", "gemini-3.5-flash-lite": "gemini-3.8-flash"}
 
     def __init__(self):
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -162,31 +163,38 @@ class GeminiProvider(AIProvider):
             self._mark_model_unavailable(model, exc)
             self._translate_error(exc, streaming=True)
 
+    def _generate_with_recovery(self, model, contents, config):
+        from ..exceptions import ProviderRateLimitError
+        candidates = [candidate for candidate in dict.fromkeys([model, self.MODEL_FALLBACKS.get(model)]) if candidate]
+        last_error = None
+        for candidate in candidates:
+            for attempt in range(2):
+                try:
+                    result = self._client.models.generate_content(model=candidate, contents=contents, config=config)
+                    if candidate != model:
+                        logger.info("Gemini recovered request with alternate model %s", candidate)
+                    return result, candidate
+                except Exception as exc:
+                    self._mark_model_unavailable(candidate, exc)
+                    try:
+                        self._translate_error(exc)
+                    except (ProviderUnavailableError, ProviderRateLimitError) as translated:
+                        last_error = translated
+                        if attempt == 0:
+                            time.sleep(0.8)
+                            continue
+                        logger.warning("Gemini model %s exhausted transient retries; trying alternate model.", candidate)
+                        break
+        if last_error:
+            raise last_error
+        raise ProviderUnavailableError("Gemini could not complete the request with an available model.")
+
     def generate(self, request: AIRequest) -> AIResponse:
         if not self._client:
             from ..exceptions import ProviderNotConfigured
             raise ProviderNotConfigured("Gemini API key is not configured.")
         model = request.model or self.model
-        try:
-            result = self._client.models.generate_content(
-                model=model, contents=self._build_contents(request), config=self._build_config(request)
-            )
-        except Exception as exc:
-            self._mark_model_unavailable(model, exc)
-            try:
-                self._translate_error(exc)
-            except ProviderUnavailableError:
-                fallback = self.MODEL_FALLBACKS.get(model)
-                if not fallback:
-                    raise
-                try:
-                    result = self._client.models.generate_content(
-                        model=fallback, contents=self._build_contents(request), config=self._build_config(request)
-                    )
-                    model = fallback
-                except Exception as fallback_exc:
-                    self._mark_model_unavailable(fallback, fallback_exc)
-                    self._translate_error(fallback_exc)
+        result, model = self._generate_with_recovery(model, self._build_contents(request), self._build_config(request))
         usage = getattr(result, "usage_metadata", None)
         return AIResponse(
             text=getattr(result, "text", "") or "",

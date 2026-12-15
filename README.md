@@ -59,3 +59,7 @@ The local development URLs are http://127.0.0.1:8000/ and http://127.0.0.1:5173/
 Public deployment is intentionally blocked until the hosting provider, public domain, TLS/reverse-proxy topology, PostgreSQL, private file storage, backups, exact CORS/CSRF origins, and final security review are confirmed. Non-debug settings fail closed unless PostgreSQL and its required connection settings are explicitly provided. Do not enable HSTS subdomain coverage or preload until every affected hostname is confirmed HTTPS-only.
 
 No paid services, public release, outbound outreach, or external publishing should occur without explicit owner approval.
+
+
+## Reliability and chat UX
+Gemini transient 503/429 failures are retried with bounded backoff and an alternate verified model is attempted before an analysis request is marked unavailable. Website crawl results are persisted independently, so a temporary AI-provider outage does not erase the crawl and the analysis can be retried. The chat workspace uses a single centered audit-progress indicator and a responsive, wider conversation layout.

@@ -107,3 +107,42 @@ class GeminiVerifiedModelCatalogTests(SimpleTestCase):
         provider._mark_model_unavailable("gemini-3.5-flash-lite", SimpleNamespace(status_code=404))
         ids = [item["id"] for item in provider.list_models()]
         self.assertEqual(ids, ["gemini-3.8-flash"])
+
+
+class GeminiTransientRecoveryTests(SimpleTestCase):
+    @patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"})
+    @patch("core.ai.providers.gemini.time.sleep")
+    @patch("core.ai.providers.gemini.genai.Client")
+    def test_retries_a_transient_503_before_returning(self, client, sleep):
+        from core.ai.providers.gemini import GeminiProvider
+        class TemporaryUnavailable(Exception):
+            status_code = 503
+        client.return_value.models.generate_content.side_effect = [
+            TemporaryUnavailable("503 UNAVAILABLE"),
+            SimpleNamespace(text="recovered", usage_metadata=None),
+        ]
+        response = GeminiProvider().generate(AIRequest("hello", model="gemini-3.5-flash-lite"))
+        self.assertEqual(response.text, "recovered")
+        self.assertEqual(response.model, "gemini-3.5-flash-lite")
+        self.assertEqual(client.return_value.models.generate_content.call_count, 2)
+        sleep.assert_called_once_with(0.8)
+
+    @patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"})
+    @patch("core.ai.providers.gemini.time.sleep")
+    @patch("core.ai.providers.gemini.genai.Client")
+    def test_switches_to_alternate_model_after_repeated_503(self, client, sleep):
+        from core.ai.providers.gemini import GeminiProvider
+        class TemporaryUnavailable(Exception):
+            status_code = 503
+        client.return_value.models.generate_content.side_effect = [
+            TemporaryUnavailable("503 UNAVAILABLE"),
+            TemporaryUnavailable("503 UNAVAILABLE"),
+            SimpleNamespace(text="alternate recovered", usage_metadata=None),
+        ]
+        response = GeminiProvider().generate(AIRequest("hello", model="gemini-3.5-flash-lite"))
+        self.assertEqual(response.text, "alternate recovered")
+        self.assertEqual(response.model, "gemini-3.8-flash")
+        calls = client.return_value.models.generate_content.call_args_list
+        self.assertEqual([call.kwargs["model"] for call in calls], [
+            "gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"
+        ])

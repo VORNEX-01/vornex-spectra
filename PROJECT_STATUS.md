@@ -1280,3 +1280,12 @@ Review the suggested VORNEX profile in the Strategy workspace and use “تأی�
 - Important limitation: screenshot-based visual review still covers only homepage desktop/mobile screenshots. Other pages are checked through extracted content and measured mobile layout signals.
 - Worker thread continues independently if the browser/client disconnects, but is not durable across backend process restarts. Restart-resume is not implemented and must not be promised.
 - Focused validation: 46 website-audit and AI-analysis tests passed; Django system check clean; migration drift check clean; frontend TypeScript check and Vite production build passed. Full core-suite run exceeded the remote execution window; no full-suite pass is claimed.
+
+
+## Milestone: Gemini transient-failure recovery and chat workspace refinement (2026-12-15)
+- Gemini text generation now retries transient HTTP 503/429 failures once per model with a short backoff, then switches to the alternate verified Gemini model and retries there. Both verified models can act as primary or fallback; authentication and invalid-request failures are not retried as transient outages.
+- Added regression tests for retry-after-503 and switching models after repeated 503 responses.
+- Removed the duplicate audit-progress panel from the welcome URL form. The single progress panel remains centered above the chat composer.
+- Refined conversation width, message spacing and surfaces, composer sizing, and replaced the text-arrow send control with a Telegram-style paper-plane SVG.
+- Validation: 59 focused backend tests passed; Django system check and migration drift check passed; frontend TypeScript check and Vite production build passed; `git diff --check` clean.
+- Remaining provider limitation: if both verified Gemini models are unavailable simultaneously, AI interpretation can still be temporarily unavailable. The website crawl itself is stored separately and can be analyzed again after provider recovery.
