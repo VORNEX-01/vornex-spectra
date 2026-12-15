@@ -55,12 +55,15 @@ class AIModelCatalogTests(TestCase):
                     {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash Lite", "group": "fast", "provider": "gemini", "available": True, "verification_status": "smoke_tested"},
                 ]
         router_cls.return_value._provider.return_value = Provider()
+        router_cls.return_value.all_models.return_value = Provider().list_models()
+        router_cls.return_value.registry = {"gemini": Provider}
+        router_cls.return_value.default_provider = "gemini"
         response = self.client.get("/api/ai/models/")
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["default_model"], "gemini-3.8-flash")
         self.assertEqual([x["id"] for x in data["models"]], ["gemini-3.8-flash", "gemini-3.5-flash-lite"])
-        self.assertEqual(data["catalog_status"], "verified_allowlist")
+        self.assertEqual(data["catalog_status"], "api_key_catalogue")
         self.assertTrue(data["capabilities"]["chat"]["available"])
 
     @patch("core.ai.views.AIRouter")
@@ -70,13 +73,16 @@ class AIModelCatalogTests(TestCase):
             def is_configured(self): return False
             def list_models(self): return []
         router_cls.return_value._provider.return_value = Provider()
+        router_cls.return_value.all_models.return_value = []
+        router_cls.return_value.registry = {"gemini": Provider}
+        router_cls.return_value.default_provider = "gemini"
         response = self.client.get("/api/ai/models/")
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["models"], [])
         self.assertEqual(data["default_model"], "")
         self.assertFalse(data["capabilities"]["chat"]["available"])
-        self.assertEqual(data["catalog_status"], "provider_not_configured")
+        self.assertEqual(data["catalog_status"], "no_configured_models")
 
 
 class GeminiVerifiedModelCatalogTests(SimpleTestCase):
@@ -97,7 +103,7 @@ class GeminiVerifiedModelCatalogTests(SimpleTestCase):
         ids = [item["id"] for item in provider.list_models()]
         self.assertEqual(ids, ["gemini-3.8-flash", "gemini-3.5-flash-lite"])
         self.assertTrue(all(item["available"] for item in provider.list_models()))
-        client.return_value.models.list.assert_not_called()
+        client.return_value.models.list.assert_called()
 
     @patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"})
     @patch("core.ai.providers.gemini.genai.Client")
@@ -146,3 +152,31 @@ class GeminiTransientRecoveryTests(SimpleTestCase):
         self.assertEqual([call.kwargs["model"] for call in calls], [
             "gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"
         ])
+
+
+class OpenAIProviderTests(SimpleTestCase):
+    @patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
+    @patch("core.ai.providers.openai.OpenAIProvider._request")
+    def test_catalogue_uses_api_models_and_filters_unrelated_models(self, request):
+        import json
+        from io import BytesIO
+        from core.ai.providers.openai import OpenAIProvider
+        request.return_value.__enter__.return_value = BytesIO(json.dumps({
+            "data": [
+                {"id": "gpt-4o-mini"},
+                {"id": "gpt-5.4"},
+                {"id": "gpt-5.3"},
+                {"id": "gpt-5.4-codex"},
+                {"id": "text-embedding-3-large"},
+                {"id": "gpt-4.1"},
+            ]
+        }).encode())
+        models = OpenAIProvider().list_models()
+        self.assertEqual([item["id"] for item in models], ["gpt-5.4", "gpt-5.3", "gpt-4.1", "gpt-4o-mini"])
+        self.assertTrue(all(item["provider"] == "openai" for item in models))
+        self.assertEqual(models[0]["group"], "recommended")
+
+    @patch.dict("os.environ", {"OPENAI_API_KEY": ""})
+    def test_openai_models_are_not_exposed_without_api_key(self):
+        from core.ai.providers.openai import OpenAIProvider
+        self.assertEqual(OpenAIProvider().list_models(), [])

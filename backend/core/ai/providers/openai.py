@@ -1,0 +1,139 @@
+import base64
+import json
+import logging
+import os
+import urllib.error
+import urllib.request
+
+from ..base import AIProvider
+from ..exceptions import ProviderAuthenticationError, ProviderNotConfigured, ProviderRateLimitError, ProviderUnavailableError, ProviderRequestError
+from ..types import AIRequest, AIResponse
+
+logger = logging.getLogger(__name__)
+
+
+class OpenAIProvider(AIProvider):
+    name = "openai"
+    API = "https://api.openai.com/v1"
+    PRIORITY = ("gpt-6", "gpt-5.4", "gpt-5.3", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o")
+
+    def __init__(self):
+        self.api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        self.model = os.getenv("OPENAI_MODEL", "").strip()
+        self.timeout = int(os.getenv("OPENAI_HTTP_TIMEOUT_SECONDS", "90"))
+        self.last_stream_model = self.model
+
+    def is_configured(self):
+        return bool(self.api_key)
+
+    def _request(self, path, payload=None, stream=False):
+        data = json.dumps(payload).encode() if payload is not None else None
+        request = urllib.request.Request(
+            self.API + path, data=data,
+            headers={"Authorization": "Bearer " + self.api_key, "Content-Type": "application/json",
+                     "Accept": "text/event-stream" if stream else "application/json"},
+            method="POST" if payload is not None else "GET",
+        )
+        try:
+            return urllib.request.urlopen(request, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            body = exc.read(2000).decode("utf-8", "replace")
+            logger.warning("OpenAI API failed: status=%s body=%s", exc.code, body[:400])
+            if exc.code in (401, 403):
+                raise ProviderAuthenticationError("OpenAI authentication failed. Check OPENAI_API_KEY.") from exc
+            if exc.code == 429:
+                raise ProviderRateLimitError("OpenAI rate limit or quota reached.") from exc
+            if exc.code >= 500:
+                raise ProviderUnavailableError("OpenAI is temporarily unavailable.") from exc
+            raise ProviderRequestError("OpenAI rejected the request (HTTP %s)." % exc.code) from exc
+        except (TimeoutError, OSError) as exc:
+            raise ProviderUnavailableError("OpenAI connection failed or timed out.") from exc
+
+    def list_models(self):
+        if not self.is_configured():
+            return []
+        try:
+            with self._request("/models") as response:
+                raw = json.load(response).get("data", [])
+            available = {item.get("id", "") for item in raw}
+            excluded = ("codex", "audio", "realtime", "transcribe", "tts", "embedding", "moderation", "image", "instruct")
+            ids = [name for name in available
+                   if name.startswith(("gpt-6", "gpt-5", "gpt-4.1", "gpt-4o"))
+                   and not any(term in name.lower() for term in excluded)]
+            def score(model):
+                for index, prefix in enumerate(self.PRIORITY):
+                    if model == prefix or model.startswith(prefix + "-"):
+                        tier = 0 if "-pro" in model else (2 if any(term in model for term in ("-mini", "-nano")) else 1)
+                        return index, tier
+                return 99, 9
+            ids.sort(key=lambda name: (score(name), name))
+            result = []
+            for model in ids[:7]:
+                result.append({"id": model, "name": model.upper().replace("-", " "),
+                               "provider": self.name, "available": True,
+                               "group": "recommended" if not result else ("reasoning" if "gpt-5" in model else "general"),
+                               "capability": "chat", "verification_status": "listed_by_api_key"})
+            return result
+        except Exception:
+            logger.exception("Could not retrieve OpenAI model catalogue")
+            return []
+
+    @staticmethod
+    def _content(request):
+        content = [{"type": "text", "text": request.prompt}]
+        for attachment in request.attachments:
+            if attachment.mime_type.startswith("image/"):
+                encoded = base64.b64encode(attachment.data).decode("ascii")
+                content.append({"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (attachment.mime_type, encoded)}})
+            elif attachment.mime_type.startswith("text/") or attachment.mime_type == "application/json":
+                content.append({"type": "text", "text": "\n\nAttachment %s:\n%s" % (attachment.name, attachment.data.decode("utf-8", "replace")[:30000])})
+            else:
+                content.append({"type": "text", "text": "Attachment %s (%s) cannot be parsed by this provider." % (attachment.name, attachment.mime_type)})
+        return content
+
+    def _payload(self, request, stream=False):
+        messages = []
+        if request.system_instruction:
+            messages.append({"role": "system", "content": request.system_instruction})
+        messages.append({"role": "user", "content": self._content(request)})
+        model = request.model or self.model
+        if not model:
+            models = self.list_models()
+            if not models:
+                raise ProviderRequestError("No supported OpenAI chat models are available for this API key.")
+            model = models[0]["id"]
+        return {"model": model, "messages": messages, "stream": stream}
+
+    def generate(self, request):
+        if not self.is_configured():
+            raise ProviderNotConfigured("OPENAI_API_KEY is not configured.")
+        with self._request("/chat/completions", self._payload(request)) as response:
+            data = json.load(response)
+        choice = (data.get("choices") or [{}])[0]
+        usage = data.get("usage") or {}
+        return AIResponse(text=(choice.get("message") or {}).get("content", "") or "",
+                          provider=self.name, model=data.get("model", request.model or self.model),
+                          input_tokens=usage.get("prompt_tokens", 0), output_tokens=usage.get("completion_tokens", 0),
+                          total_tokens=usage.get("total_tokens", 0), request_id=data.get("id"))
+
+    def generate_stream(self, request):
+        if not self.is_configured():
+            raise ProviderNotConfigured("OPENAI_API_KEY is not configured.")
+        payload = self._payload(request, stream=True)
+        self.last_stream_model = payload["model"]
+        with self._request("/chat/completions", payload, stream=True) as response:
+            for raw_line in response:
+                line = raw_line.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    return
+                try:
+                    event = json.loads(data)
+                    delta = (event.get("choices") or [{}])[0].get("delta") or {}
+                    piece = delta.get("content")
+                    if isinstance(piece, str) and piece:
+                        yield piece
+                except (ValueError, IndexError, AttributeError):
+                    continue

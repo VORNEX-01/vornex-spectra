@@ -116,24 +116,23 @@ def ai_models(request):
     if _auth_required(request):
         return JsonResponse({"error": "authentication_required"}, status=401)
     router = AIRouter()
-    provider = router._provider("gemini")
-    configured = bool(provider and provider.is_configured())
-    models = provider.list_models() if configured else []
-    preferred = getattr(provider, "model", "gemini-3.8-flash") if provider else ""
-    default = preferred if any(item["id"] == preferred for item in models) else (models[0]["id"] if models else "")
+    models = router.all_models()
+    preferred_provider = router._provider(router.default_provider)
+    preferred = getattr(preferred_provider, "model", "") if preferred_provider else ""
+    default = preferred if any(item["id"] == preferred for item in models) else next(
+        (item["id"] for item in models if item.get("group") == "recommended"),
+        models[0]["id"] if models else "",
+    )
     return JsonResponse({
-        "provider": "gemini",
         "default_model": default,
         "models": models,
-        "catalog_status": "verified_allowlist" if models else ("provider_not_configured" if not configured else "no_verified_models"),
+        "catalog_status": "api_key_catalogue" if models else "no_configured_models",
         "providers": {
-            "gemini": {"configured": configured, "selectable_models": len(models)},
-            "openai": {"supported": False, "configured": False, "selectable_models": 0, "reason": "OpenAI provider adapter is not implemented."},
+            name: {"configured": bool((provider := router._provider(name)) and provider.is_configured()),
+                   "selectable_models": sum(1 for item in models if item.get("provider") == name)}
+            for name in router.registry
         },
-        "capabilities": {
-            "chat": {"available": bool(models)},
-            "image_generation": {"available": False, "reason": "No image-generation provider is configured yet."},
-        },
+        "capabilities": {"chat": {"available": bool(models)}},
     })
 
 
@@ -295,11 +294,16 @@ def ai_chat(request):
             conversation = Conversation.objects.filter(id=conversation_id, **_owner_filter(request)).first()
             if not conversation:
                 return JsonResponse({"error": "conversation_not_found"}, status=404)
-        provider = AIRouter()._provider("gemini")
-        if not provider or not provider.is_configured():
-            return JsonResponse({"error": "ai_not_configured", "detail": "No AI provider is configured."}, status=503)
+        router = AIRouter()
+        model = selected_model or (conversation.selected_model if conversation else "")
+        if not model:
+            available_models = router.all_models()
+            model = next((item["id"] for item in available_models if item.get("group") == "recommended"),
+                         available_models[0]["id"] if available_models else "")
+        provider = router.provider_for_model(model)
+        if not provider:
+            return JsonResponse({"error": "model_not_available", "detail": "No configured provider exposes the selected model."}, status=503)
         allowed = {item["id"] for item in provider.list_models()}
-        model = selected_model or (conversation.selected_model if conversation else getattr(provider, "model", "gemini-3.8-flash"))
         if model not in allowed:
             return JsonResponse({"error": "model_not_available"}, status=400)
 
@@ -384,11 +388,16 @@ def ai_chat_stream(request):
             conversation = Conversation.objects.filter(id=conversation_id, **_owner_filter(request)).first()
             if not conversation:
                 return JsonResponse({"error": "conversation_not_found"}, status=404)
-        provider = AIRouter()._provider("gemini")
-        if not provider or not provider.is_configured():
-            return JsonResponse({"error": "ai_not_configured", "detail": "No AI provider is configured."}, status=503)
+        router = AIRouter()
+        model = selected_model or (conversation.selected_model if conversation else "")
+        if not model:
+            available_models = router.all_models()
+            model = next((item["id"] for item in available_models if item.get("group") == "recommended"),
+                         available_models[0]["id"] if available_models else "")
+        provider = router.provider_for_model(model)
+        if not provider:
+            return JsonResponse({"error": "model_not_available", "detail": "No configured provider exposes the selected model."}, status=503)
         allowed = {item["id"] for item in provider.list_models()}
-        model = selected_model or (conversation.selected_model if conversation else getattr(provider, "model", "gemini-3.8-flash"))
         if model not in allowed:
             return JsonResponse({"error": "model_not_available"}, status=400)
         history = []
@@ -446,7 +455,7 @@ def ai_chat_stream(request):
                 answer = "".join(parts)
                 ChatMessage.objects.create(
                     conversation=conversation, role=ChatMessage.Role.ASSISTANT,
-                    content=answer, provider="gemini", model=actual_model,
+                    content=answer, provider=provider.name, model=actual_model,
                 )
                 conversation.selected_model = actual_model
                 conversation.save(update_fields=["selected_model", "updated_at"])

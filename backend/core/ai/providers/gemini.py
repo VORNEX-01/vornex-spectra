@@ -22,7 +22,7 @@ class GeminiProvider(AIProvider):
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
         self.model = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
         http_options = types.HttpOptions(
-            timeout=int(os.getenv("GEMINI_HTTP_TIMEOUT_MS", "30000")),
+            timeout=int(os.getenv("GEMINI_HTTP_TIMEOUT_MS", "90000")),
             retry_options=types.HttpRetryOptions(attempts=1),
         )
         self._client = genai.Client(api_key=self.api_key, http_options=http_options) if self.api_key else None
@@ -54,6 +54,46 @@ class GeminiProvider(AIProvider):
     def list_models(self):
         if not self._client:
             return []
+        try:
+            api_models = list(self._client.models.list())
+            candidates = []
+            for item in api_models:
+                raw_name = str(getattr(item, "name", "") or "")
+                model_id = raw_name.removeprefix("models/")
+                actions = getattr(item, "supported_actions", None) or getattr(item, "supported_generation_methods", None) or []
+                if not model_id.startswith("gemini-"):
+                    continue
+                if actions and not any("generatecontent" in str(action).lower() for action in actions):
+                    continue
+                lowered = model_id.lower()
+                if not any(term in lowered for term in ("flash", "pro")):
+                    continue
+                if any(term in lowered for term in ("embedding", "aqa", "robotics", "computer-use", "preview", "experimental", "-exp")):
+                    continue
+                candidates.append(model_id)
+            def rank(model_id):
+                name = model_id.lower()
+                family = 0 if "pro" in name else (1 if "flash" in name and "lite" not in name else 2)
+                version_match = re.search(r"gemini-(\d+(?:\.\d+)*)", name)
+                version = tuple(int(part) for part in version_match.group(1).split(".")) if version_match else (0,)
+                return (family, tuple(-part for part in version), name)
+            candidates = sorted(set(candidates), key=rank)[:6]
+            if candidates:
+                result = []
+                for index, model_id in enumerate(candidates):
+                    group = "recommended" if index == 0 else ("reasoning" if "pro" in model_id.lower() else "fast")
+                    result.append({
+                        "id": model_id,
+                        "name": model_id.replace("-", " ").title(),
+                        "group": group,
+                        "capability": "chat",
+                        "verification_status": "listed_by_api_key",
+                        "provider": self.name,
+                        "available": True,
+                    })
+                return result
+        except Exception:
+            logger.info("Gemini model catalogue endpoint unavailable; using smoke-tested fallback models.", exc_info=True)
         result = []
         for item in self.VERIFIED_MODELS:
             if cache.get("spectra:disabled-model:" + item["id"]):

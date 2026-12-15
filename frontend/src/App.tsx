@@ -61,6 +61,7 @@ function App() {
   const [models, setModels] = useState<Model[]>([])
   const [model, setModel] = useState('gemini-3.8-flash')
   const [modelGroup, setModelGroup] = useState('recommended')
+  const [modelProvider, setModelProvider] = useState<'gemini' | 'openai'>('gemini')
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [current, setCurrent] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -217,7 +218,11 @@ function App() {
     apiFetch('/api/ai/models/')
       .then(response => response.ok ? response.json() : null)
       .then(data => {
-        if (Array.isArray(data?.models)) setModels(data.models)
+        if (Array.isArray(data?.models)) {
+          setModels(data.models)
+          const selected = data.models.find((item: Model) => item.id === data.default_model)
+          if (selected?.provider === 'gemini' || selected?.provider === 'openai') setModelProvider(selected.provider)
+        }
         if (data?.default_model) setModel(data.default_model)
       })
       .catch(() => {})
@@ -227,12 +232,6 @@ function App() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, busy])
-
-  useEffect(() => {
-    if (models.length && !models.some(item => item.id === model && item.available !== false)) {
-      setModel(models.find(item => item.group === 'recommended')?.id || models[0].id)
-    }
-  }, [models, model])
 
   const newChat = () => {
     setWorkspace('chat')
@@ -253,7 +252,7 @@ function App() {
       if (!response.ok) throw new Error('گفت‌وگو بارگذاری نشد.')
       setCurrent(data.id)
       setMessages(data.messages)
-      setModel(data.model || 'gemini-3.8-flash')
+      setModel(data.model || 'gemini-3.8-flash');setModelProvider(data.provider || (models.find(item=>item.id===data.model)?.provider as 'gemini'|'openai') || 'gemini')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'بارگذاری گفت‌وگو ناموفق بود.')
     }
@@ -389,7 +388,11 @@ function App() {
       void apiFetch('/api/ai/models/')
         .then(response => response.ok ? readApiJson(response) : null)
         .then(data => {
-          if (Array.isArray(data?.models)) setModels(data.models)
+          if (Array.isArray(data?.models)) {
+            setModels(data.models)
+            const selected = data.models.find((item: Model) => item.id === data.default_model)
+            if (selected?.provider === 'gemini' || selected?.provider === 'openai') setModelProvider(selected.provider)
+          }
           if (data?.default_model) setModel(data.default_model)
         })
         .catch(() => {})
@@ -448,8 +451,9 @@ function App() {
  const deleteSelectedAudits=async(all=false)=>{if(auditDeleteBusy)return;const count=all?auditHistory.length:selectedAuditIds.length;if(!count)return;if(!window.confirm((all?'تمام ':'')+count+' گزارش انتخاب‌شده حذف شوند؟ این کار برگشت‌پذیر نیست.'))return;setAuditDeleteBusy(true);try{const r=await apiFetch('/api/audits/',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify(all?{all:true}:{ids:selectedAuditIds})});const d=await readApiJson(r);if(!r.ok)throw Error(d.error||'حذف گزارش‌ها ناموفق بود.');setAuditHistory(v=>all?[]:v.filter(x=>!selectedAuditIds.includes(x.id)));setSelectedAuditIds([]);notify((d.deleted||0)+' گزارش حذف شد.','success')}catch(err){setError(err instanceof Error?err.message:'حذف گزارش‌ها ناموفق بود.')}finally{setAuditDeleteBusy(false)}}
  const reopenAudit=async(id:string)=>{try{const r=await apiFetch('/api/audits/'+id+'/');const d=await readApiJson(r);if(!r.ok)throw Error(d.error||'بازکردن گزارش ناموفق بود.');const result=d.result||{},ai=result.ai_analysis;if(result.conversation_id){await openChat(result.conversation_id)}else{const lines=buildAuditMarkdown(d,ai||{});const saved=await apiFetch('/api/ai/conversations/from-audit/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({audit_id:id,summary:lines,model:ai?.model||model})});const chat=await readApiJson(saved);if(!saved.ok)throw Error(chat.error||'ذخیره گفتگو ناموفق بود.');setCurrent(chat.conversation_id);setModel(chat.model||ai?.model||model);setMessages(chat.messages||[]);refresh()}setWorkspace('chat');setAuditHistoryOpen(false)}catch(e){setError(e instanceof Error?e.message:'بازکردن گزارش ناموفق بود.')}}
  const applyStarter=(text:string)=>{setPrompt(text);document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()}
- const visibleModelGroups=modelGroups.filter(group=>models.some(item=>item.group===group.id&&item.available!==false))
- const filteredModels=models.filter(m=>m.group===modelGroup&&m.available!==false)
+ const providerModels=models.filter(m=>m.provider===modelProvider&&m.available!==false)
+ const visibleModelGroups=modelGroups.filter(group=>providerModels.some(item=>item.group===group.id))
+ const filteredModels=providerModels.filter(m=>m.group===modelGroup)
  if(authLoading)return <div className="auth-loading" dir="rtl"><div className="auth-orb">V</div><p>در حال بررسی نشست امن...</p></div>
  if(!authUser)return <main className="auth-screen" dir="rtl">{toast&&<div className={"spectra-toast "+toast.kind} role="status" aria-live="polite"><span>{toast.kind==='success'?'✓':toast.kind==='error'?'!':'i'}</span>{toast.message}<button onClick={()=>setToast(null)} aria-label="بستن">×</button></div>}<form className="auth-card"  onSubmit={submitLogin}><div className="auth-brand"><span>V</span><div><b>VORNEX.</b><small>S P E C T R A</small></div></div><p className="auth-kicker">PRIVATE OWNER WORKSPACE</p><h1>ورود به SPECTRA</h1><p className="auth-description">این محیط خصوصی است. برای دسترسی، با حساب مالک وارد شوید.</p>{authError&&<div className="auth-error" role="alert">{authError}</div>}<label><span>نام کاربری</span><input autoComplete="username" value={loginUsername} onChange={e=>setLoginUsername(e.target.value)} required/></label><label><span>رمز عبور</span><input type="password" autoComplete="current-password" value={loginPassword} onChange={e=>setLoginPassword(e.target.value)} required/></label><button type="submit" disabled={authBusy||!loginUsername.trim()||!loginPassword}>{authBusy?'در حال ورود...':'ورود امن'}</button><small>حساب عمومی وجود ندارد؛ حساب مالک باید از طریق مدیریت محلی Django ساخته شود.</small></form></main>
  return <div className="app-shell" dir="rtl">
@@ -485,11 +489,10 @@ function App() {
    {workspace==='chat'&&<footer className="composer-area">
     {error&&<div className="error-box">{error}</div>}
     {files.length>0&&<div className="file-queue">{files.map((f,i)=><div key={f.name+i}>▤ {f.name}<button onClick={()=>setFiles(v=>v.filter((_,n)=>n!==i))}>×</button></div>)}</div>}
-    <div className="composer-tools"><div className="model-picker-wrap"><button className={'model-picker '+(modelOpen?'open':'')} onClick={()=>{if(!modelOpen){const active=models.find(m=>m.id===model);setModelGroup(active?.group||'recommended')}setModelOpen(v=>!v)}}><span className="model-spark">✳</span><span>مدل</span><b>{model}</b><span>⌄</span></button>{modelOpen&&<div className="model-menu">
-      <div className="model-menu-title">انتخاب موتور هوش مصنوعی بر اساس نوع کار</div>
-      <div className="model-tabs">{visibleModelGroups.map(g=><button key={g.id} className={modelGroup===g.id?'active':''} onClick={()=>setModelGroup(g.id)}>{g.label}</button>)}</div>
-      {models.length===0?<div className="model-empty"><b>هیچ مدل تأییدشده‌ای متصل نیست</b><span>وضعیت اتصال و کلید ارائه‌دهنده را بررسی کن. مدل‌های آزمایش‌نشده در فهرست نمایش داده نمی‌شوند.</span></div>:filteredModels.length?filteredModels.map(m=><button key={m.id} className={model===m.id?'chosen':''} onClick={()=>{setModel(m.id);setModelOpen(false)}}><span>{m.name}</span>{model===m.id&&<i>✓</i>}<small>{m.provider} · {m.id}</small><small className="model-verification">آزمایش واقعی قبلی · وضعیت سهمیه ممکن است تغییر کند</small></button>):<div className="model-empty"><b>در این دسته مدل تأییدشده‌ای وجود ندارد</b><span>دسته‌های خالی پنهان می‌شوند؛ مدل‌های جدید پس از آزمایش واقعی اضافه خواهند شد.</span></div>}
-     <div className="model-provider-note"><b>OpenAI · GPT-6 Luna</b><span>دسترسی رایگان ChatGPT داخل خود ChatGPT است و API رایگان بدون کلید برای اتصال نرم‌افزارهای دیگر نیست. اتصال رسمی SPECTRA به OpenAI هنوز پیاده‌سازی نشده و پس از آن نیز به API Key و صورتحساب جداگانه نیاز دارد.</span></div>
+    <div className="composer-tools"><div className="model-picker-wrap"><button className={'model-picker '+(modelOpen?'open':'')} onClick={()=>{if(!modelOpen){const active=models.find(m=>m.id===model);setModelProvider((active?.provider as 'gemini'|'openai')||'gemini');setModelGroup(active?.group||'recommended')}setModelOpen(v=>!v)}}><span className="model-spark">✦</span><span>مدل</span><b>{model}</b></button>{modelOpen&&<div className="model-menu">
+      <div className="model-menu-title">انتخاب مدل</div>
+      <div className="model-tabs"><button className={modelProvider==="gemini"?"active":""} onClick={()=>{setModelProvider("gemini");setModelGroup("recommended")}}>Gemini</button><button className={modelProvider==="openai"?"active":""} onClick={()=>{setModelProvider("openai");setModelGroup("recommended")}}>GPT</button></div><div className="model-tabs">{visibleModelGroups.map(g=><button key={g.id} className={modelGroup===g.id?'active':''} onClick={()=>setModelGroup(g.id)}>{g.label}</button>)}</div>
+      {models.length===0?<div className="model-empty"><b>هیچ مدل تأییدشده‌ای متصل نیست</b><span>وضعیت اتصال و کلید ارائه‌دهنده را بررسی کن. مدل‌های آزمایش‌نشده در فهرست نمایش داده نمی‌شوند.</span></div>:filteredModels.length?filteredModels.map(m=><button key={m.id} className={model===m.id?'chosen':''} onClick={()=>{setModel(m.id);setModelProvider(m.provider as 'gemini'|'openai');setModelOpen(false)}}><span>{m.name}</span>{model===m.id&&<i>✓</i>}<small>{m.provider} · {m.id}</small><small className="model-verification">آزمایش واقعی قبلی · وضعیت سهمیه ممکن است تغییر کند</small></button>):<div className="model-empty"><b>در این دسته مدل تأییدشده‌ای وجود ندارد</b><span>دسته‌های خالی پنهان می‌شوند؛ مدل‌های جدید پس از آزمایش واقعی اضافه خواهند شد.</span></div>}
      <div className="model-menu-note">تغییر مدل، تاریخچه همین گفتگو را تغییر نمی‌دهد.</div>
      </div>}</div><span className="model-hint">زمینه گفتگو بین مدل‌های متصل مشترک است.</span></div>
     {detectedUrl&&<div className="link-analysis-action"><span>لینک سایت شناسایی شد</span><button type="button" onClick={()=>void analyzeLink()} disabled={aiReviewBusy||busy}>{aiReviewBusy?'در حال بررسی و تحلیل...':'✦ تحلیل کامل سایت'}</button></div>}{aiReviewBusy&&auditProgress&&<div className="audit-progress audit-progress-compact" role="status" aria-live="polite"><div className="audit-progress-heading"><span>{auditProgress.message}</span><b>{auditProgress.percent}%</b></div><div className="audit-progress-track" dir="ltr"><i style={{width:`${auditProgress.percent}%`}}/></div><div className="audit-progress-meta"><span>{auditProgress.pages_completed!==undefined?`${auditProgress.pages_completed} صفحه بررسی‌شده`: 'در حال آماده‌سازی'}</span><span>{auditProgress.pages_total?`هدف: ${auditProgress.pages_total} صفحه`: 'تحلیل تجاری و جمع‌بندی'}</span></div>{auditProgress.current_url&&<small className="audit-progress-url" dir="ltr">{auditProgress.current_url}</small>}</div>}<form className="composer" onSubmit={send}><input ref={fileRef} type="file" multiple accept="image/png,image/jpeg,image/webp,application/pdf,.docx,.xlsx,.txt,.md,.csv,.json,.log" hidden onChange={addFiles}/><button type="button" className="attach-button" title="افزودن فایل" onClick={()=>fileRef.current?.click()}>＋</button><textarea dir="auto" value={prompt} onChange={e=>setPrompt(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();void send()}}} placeholder="پیام خود را بنویسید یا فایل و تصویر پیوست کنید..." rows={1}/><button className="send-button" type="submit" aria-label="ارسال پیام" title="ارسال پیام" disabled={busy||(!prompt.trim()&&!files.length)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.7 2.3 14.2 21c-.4 1-1.8 1-2.2 0l-2.5-6.5-6.5-2.5c-1-.4-1-1.8 0-2.2l18.7-7.5Z"/><path d="m9.5 14.5 5-5"/></svg></button></form>

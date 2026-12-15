@@ -126,3 +126,17 @@ These changes improve prospect qualification and personalized outreach; they do 
 - All crawled page summaries are retained in the audit result. AI context can consider up to 100 page summaries, 30,000 characters of visible page content, and 60 observed findings. Findings are ordered with mobile UX/accessibility and availability ahead of performance, security, and SEO. The AI instruction explicitly prioritizes UI/UX and conversion-path friction before technical categories.
 - Desktop/mobile visual screenshots remain limited to the homepage. Other crawled pages receive per-page structural/content and measured mobile-layout checks; they do not receive individual vision-model screenshot review. Forms, purchases, login journeys, and interactive controls are not submitted or activated.
 - The crawl runs in a backend worker thread, so closing the browser tab or losing the client polling connection does not cancel an already-started worker. The current thread-based worker is not durable across backend process restarts; true restart-resume requires a persistent task queue/checkpoint worker and is not claimed here.
+
+
+## Chat model providers
+
+SPECTRA loads the available Gemini and OpenAI chat models from the configured server-side API keys. The picker exposes a short, ranked list of supported chat models rather than the full provider catalogue.
+
+Backend environment variables:
+- \`GEMINI_API_KEY\`: Google AI Studio key.
+- \`GEMINI_MODEL\`: optional default Gemini model.
+- \`OPENAI_API_KEY\`: OpenAI API key.
+- \`OPENAI_MODEL\`: optional default OpenAI model; leave empty to use the first model returned by the API catalogue.
+- \`OPENAI_HTTP_TIMEOUT_SECONDS\`: OpenAI request timeout (default: 90).
+
+The selected model determines the provider used for both standard and streaming chat. API keys remain in backend environment variables and are never sent to the browser. If a provider's model-list endpoint is unavailable, Gemini falls back to the existing smoke-tested model allowlist; OpenAI models are shown only when its API catalogue can be read.
