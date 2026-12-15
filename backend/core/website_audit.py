@@ -904,17 +904,19 @@ def _crawl_page_priority(raw_url):
     return 20
 
 
-def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_callback=None):
+def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_callback=None):
     from collections import deque
 
     try:
         max_pages = int(max_pages)
     except (TypeError, ValueError):
         raise WebsiteAuditError("invalid_page_limit", "Page limit must be an integer.")
-    if not 2 <= max_pages <= 20:
-        raise WebsiteAuditError("invalid_page_limit", "Page limit must be between 2 and 20.")
+    if not 2 <= max_pages <= 5000:
+        raise WebsiteAuditError("invalid_page_limit", "Page limit must be between 2 and 5000.")
 
     pages = []
+    pages_total_estimate = 1
+
     def emit_progress(stage, message, percent, current_url=None):
         if not progress_callback:
             return
@@ -922,7 +924,7 @@ def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_call
             "stage": stage, "message": message,
             "percent": max(0, min(84, int(percent))),
             "pages_completed": sum(1 for item in pages if item.get("status") == "completed"),
-            "pages_total": max_pages,
+            "pages_total": pages_total_estimate,
         }
         if current_url:
             payload["current_url"] = current_url[:500]
@@ -940,7 +942,7 @@ def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_call
     if not _robots_allows(robots, root_url):
         raise WebsiteAuditError("robots_disallowed", "The target page is disallowed by its robots.txt policy.", 403)
 
-    sitemap = _discover_sitemap_urls(root_target, robots, max_documents=3, max_urls=2000)
+    sitemap = _discover_sitemap_urls(root_target, robots, max_documents=20, max_urls=10000)
     emit_progress("discovery", "کشف صفحات از sitemap و پیوندهای داخلی", 11, root_url)
     queue = deque([root_url])
     queued = {root_url}
@@ -961,7 +963,7 @@ def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_call
     # Sitemap URLs are considered after the root page; every URL is independently validated.
     sitemap_candidates = sorted(sitemap["candidates"], key=lambda item: (_crawl_page_priority(item["url"]), item["url"]))
     for item in sitemap_candidates:
-        if len(queued) >= 100:
+        if len(queued) >= max_pages:
             break
         try:
             candidate = validate_target_url(item["url"])
@@ -979,6 +981,7 @@ def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_call
             queued_from[normalized] = item["from_sitemap"]
             if len(queue) < max_pages:
                 queue.append(normalized)
+    pages_total_estimate = len(queued)
     queue = deque(sorted(queue, key=lambda item: (_crawl_page_priority(item), item)))
     emit_progress("crawling", "شروع بررسی صفحات عمومی سایت", 14, root_url)
 
@@ -988,7 +991,7 @@ def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_call
             continue
         visited.add(current_url)
         page_number = sum(1 for item in pages if item.get("status") == "completed") + 1
-        emit_progress("crawling", f"در حال بررسی صفحه {page_number} از حداکثر {max_pages}", 14 + (64 * (page_number - 1) // max_pages), current_url)
+        emit_progress("crawling", f"در حال بررسی صفحه {page_number} از حدود {pages_total_estimate} صفحه کشف‌شده", 14 + (64 * (page_number - 1) // max(1, pages_total_estimate)), current_url)
         try:
             target = validate_target_url(current_url)
             if target["host"] != root_host or target["scheme"] != root_target["scheme"]:
@@ -1028,7 +1031,7 @@ def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_call
                 item["evidence"]["source_url"] = result.get("final_url") or target["url"]
                 page_findings.append(item)
             completed_count = sum(1 for item in pages if item.get("status") == "completed")
-            emit_progress("crawling", f"بررسی {completed_count} صفحه تکمیل شد", 14 + (64 * completed_count // max_pages), target["url"])
+            emit_progress("crawling", f"بررسی {completed_count} صفحه تکمیل شد", 14 + (64 * completed_count // max(1, pages_total_estimate)), target["url"])
             if status is not None and status >= 400:
                 broken_links.append({
                     "url": target["url"], "http_status": status,
@@ -1044,15 +1047,16 @@ def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_call
                     continue
                 if candidate["host"] != root_host or candidate["scheme"] != root_target["scheme"]:
                     continue
-                if discovered_link_count >= 40:
+                if discovered_link_count >= max_pages * 20:
                     break
                 discovered_link_count += 1
                 normalized = candidate["url"]
                 if not _robots_allows(robots, normalized):
                     skipped_robots_disallowed.add(normalized)
                     continue
-                if normalized not in queued and len(queued) < 40:
+                if normalized not in queued and len(queued) < max_pages:
                     queued.add(normalized)
+                    pages_total_estimate = len(queued)
                     queued_from[normalized] = target["url"]
                     if len(visited) + len(queue) < max_pages:
                         queue.append(normalized)
@@ -1093,6 +1097,10 @@ def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_call
             },
         })
 
+    category_order = {"mobile_ux": 0, "accessibility": 1, "availability": 2, "broken_link": 3, "performance": 4, "security": 5, "seo": 6}
+    severity_order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+    unique_findings.sort(key=lambda item: (category_order.get(item.get("category"), 7), severity_order.get(item.get("severity"), 5), -float(item.get("confidence") or 0)))
+
     completed_pages = [page for page in pages if page["status"] == "completed"]
     return {
         "result": {
@@ -1102,13 +1110,15 @@ def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_call
             "title": pages[0]["title"] if pages else "",
             "observed_at": observed_at,
             "page_data": root_page_data,
-            "page_summaries": page_summaries[:12],
+            "page_summaries": page_summaries,
             "scope": f"same-host crawl; {len(completed_pages)} pages inspected; max_pages={max_pages}; robots policy applied; passive inspection only",
             "crawl": {
                 "max_pages": max_pages,
                 "pages_inspected": len(completed_pages),
                 "pages_failed": len(pages) - len(completed_pages),
                 "internal_links_discovered": discovered_link_count,
+                "discovered_urls_total": len(queued),
+                "crawl_limit_reached": bool(queue),
                 "broken_links": broken_links,
                 "pages": pages,
                 "robots": {"state": robots["state"], "http_status": robots["status"]},

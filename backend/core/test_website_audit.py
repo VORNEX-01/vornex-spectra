@@ -153,8 +153,8 @@ class WebsiteCrawlTests(TestCase):
         self.assertLess(_crawl_page_priority("https://example.com/contact"), _crawl_page_priority("https://example.com/blog"))
         self.assertLess(_crawl_page_priority("https://example.com/services/web-design"), _crawl_page_priority("https://example.com/random"))
 
-    def test_crawl_rejects_unbounded_or_too_small_page_limits(self):
-        for limit in (1, 21, "many"):
+    def test_crawl_rejects_page_limits_outside_safe_budget(self):
+        for limit in (1, 5001, "many"):
             with self.subTest(limit=limit), self.assertRaises(WebsiteAuditError):
                 inspect_website_crawl("https://93.184.216.34/", max_pages=limit)
 
@@ -272,7 +272,7 @@ class WebsiteAuditAPITests(TestCase):
 
     def test_crawl_api_rejects_page_limit_above_cap(self):
         response = self.client.post("/api/audits/crawl/", data=json.dumps({
-            "url": "https://93.184.216.34/", "max_pages": 100,
+            "url": "https://93.184.216.34/", "max_pages": 5001,
         }), content_type="application/json")
         self.assertEqual(response.status_code, 400)
         self.assertEqual(WebsiteAudit.objects.count(), 0)

@@ -33,7 +33,7 @@ def analyze_website_audit(request, audit_id):
     if not isinstance(findings, list):
         findings = []
     normalized = []
-    for index, finding in enumerate(findings[:35]):
+    for index, finding in enumerate(findings[:60]):
         if not isinstance(finding, dict):
             continue
         normalized.append({
@@ -68,8 +68,8 @@ def analyze_website_audit(request, audit_id):
         }]
     safe_summaries = []
     content_by_url = {}
-    remaining_content_chars = 24000
-    for summary in raw_summaries[:20]:
+    remaining_content_chars = 30000
+    for summary in raw_summaries[:100]:
         if not isinstance(summary, dict) or remaining_content_chars <= 0:
             continue
         url = str(summary.get("url") or audit.final_url or audit.submitted_url)[:1000]
@@ -159,7 +159,7 @@ def analyze_website_audit(request, audit_id):
         "For each opportunity, explain why its priority is justified relative to the supplied evidence and give a confidence rationale that states both supporting evidence and any important evidence gap. Confidence is a qualitative model estimate, not a calibrated probability. "
         "Each opportunity MUST reference one or more exact finding indexes from the supplied list. ""If confirmed_vornex_profile is present and an opportunity is strongly supported, return an optional outreach_draft object with language, message, translation_fa, source_url, and evidence_quote. Use the profile outreach_language and communication_style. Keep the message 45-75 words, mention one concrete observed detail from an inspected page, connect it naturally to one confirmed service, and end with a low-pressure question. Never imply prior contact, requested help, known budget, or unverified problems. Omit the draft if no grounded opening exists. "
         "If there are no findings, say that the audit does not establish a specific technical opportunity. "
-        "Interpret mobile_layout only as measured viewport geometry and touch-target sampling; do not infer overall visual design quality from these metrics. "
+        "Prioritize visible UI/UX and conversion-path friction first, then functional reliability and performance, and finally technical SEO and security. Interpret mobile_layout only as measured viewport geometry and touch-target sampling; do not infer overall visual design quality from these metrics. "
         "When mobile_layout reports horizontal_overflow or small touch targets, explain the exact measured signal and its page URL. "
         "Do not claim a complete accessibility, Lighthouse, security, or SEO audit. "
         "VISUAL REVIEW RULES: You MUST inspect the attached desktop and mobile screenshots. Return visual_summary as 2-4 concrete Persian sentences describing what is actually visible, visual_strengths as 1-3 observed strengths, and visual_review as 0-5 actionable issues. Do not leave visual_summary empty when screenshots are attached. Compare desktop and mobile when both are available. Assess hierarchy, spacing/alignment, typography/readability, approximate contrast, navigation clarity, CTA prominence, content density, and clipping/overlap. Do not infer functionality, conversions, or WCAG compliance from screenshots. Separate observed facts from subjective suggestions. "

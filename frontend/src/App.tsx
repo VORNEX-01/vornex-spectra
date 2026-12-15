@@ -404,7 +404,7 @@ function App() {
   if(!targetUrl||aiReviewBusy||busy)return
   setAiReviewBusy(true);setAuditProgress({percent:1,stage:'queued',message:'در حال آماده‌سازی بررسی سایت'});setError('')
   try{
-   const auditResponse=await apiFetch('/api/audits/crawl/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:targetUrl,max_pages:20})})
+   const auditResponse=await apiFetch('/api/audits/crawl/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:targetUrl,max_pages:5000})})
    let audit=await readApiJson(auditResponse)
    if(!auditResponse.ok)throw Error(audit?.error?.message||audit?.error||'بررسی فنی سایت آغاز نشد.')
    const auditId=audit.id
@@ -428,16 +428,16 @@ function App() {
    }
    if(audit.status!=='completed')throw Error(audit.progress?.message||'خزش سایت کامل نشد؛ گزارش در تاریخچه با وضعیت خطا ثبت شده است.')
    const pageCount=audit.result?.crawl?.pages_inspected||audit.progress?.pages_completed||0
-   setAuditProgress({percent:88,stage:'ai_analysis',message:`${pageCount} صفحه بررسی شد؛ در حال تحلیل فرصت‌های تجاری و شواهد`,pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||20})
+   setAuditProgress({percent:88,stage:'ai_analysis',message:`${pageCount} صفحه بررسی شد؛ در حال تحلیل فرصت‌های تجاری و شواهد`,pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||5000})
    const analysisResponse=await apiFetch('/api/audits/'+auditId+'/analyze/',{method:'POST'})
    const report=await readApiJson(analysisResponse)
    if(!analysisResponse.ok)throw Error(apiErrorMessage(report.error, 'تحلیل هوشمند انجام نشد.'))
-   setAuditProgress({percent:96,stage:'saving',message:'تحلیل آماده شد؛ در حال ساخت پرونده و گزارش نهایی',pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||20})
+   setAuditProgress({percent:96,stage:'saving',message:'تحلیل آماده شد؛ در حال ساخت پرونده و گزارش نهایی',pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||5000})
    const lines=buildAuditMarkdown(audit,report)
    const saved=await apiFetch('/api/ai/conversations/from-audit/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({audit_id:auditId,summary:lines,model:report.model||model})})
    const chat=await readApiJson(saved)
    if(!saved.ok)throw Error(apiErrorMessage(chat.error, 'ذخیره‌سازی گفتگو موفق نشد.'))
-   setAuditProgress({percent:100,stage:'completed',message:'بررسی و تحلیل کامل شد',pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||20})
+   setAuditProgress({percent:100,stage:'completed',message:'بررسی و تحلیل کامل شد',pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||5000})
    await new Promise(resolve=>window.setTimeout(resolve,650))
    setCurrent(chat.conversation_id);setModel(chat.model||report.model||model);setMessages(chat.messages||[]);setWorkspace('chat');refresh();setPrompt('');setQuickUrl('');notify('تحلیل ذخیره شد و به گفتگوی اختصاصی متصل شد.','success')
   }catch(e){setError(e instanceof Error?e.message:'تحلیل لینک ناموفق بود.')}
@@ -493,7 +493,7 @@ function App() {
      <div className="model-provider-note"><b>OpenAI · GPT-6 Luna</b><span>دسترسی رایگان ChatGPT داخل خود ChatGPT است و API رایگان بدون کلید برای اتصال نرم‌افزارهای دیگر نیست. اتصال رسمی SPECTRA به OpenAI هنوز پیاده‌سازی نشده و پس از آن نیز به API Key و صورتحساب جداگانه نیاز دارد.</span></div>
      <div className="model-menu-note">تغییر مدل، تاریخچه همین گفتگو را تغییر نمی‌دهد.</div>
      </div>}</div><span className="model-hint">زمینه گفتگو بین مدل‌های متصل مشترک است.</span></div>
-    {detectedUrl&&<div className="link-analysis-action"><span>لینک سایت شناسایی شد</span><button type="button" onClick={()=>void analyzeLink()} disabled={aiReviewBusy||busy}>{aiReviewBusy?'در حال بررسی و تحلیل...':'✦ تحلیل عمیق سایت · تا ۲۰ صفحه'}</button></div>}{aiReviewBusy&&auditProgress&&<div className="audit-progress audit-progress-compact" role="status" aria-live="polite"><div className="audit-progress-heading"><span>{auditProgress.message}</span><b>{auditProgress.percent}%</b></div><div className="audit-progress-track" dir="ltr"><i style={{width:`${auditProgress.percent}%`}}/></div><div className="audit-progress-meta"><span>{auditProgress.pages_completed!==undefined?`${auditProgress.pages_completed} صفحه بررسی‌شده`: 'در حال آماده‌سازی'}</span><span>{auditProgress.pages_total?`هدف: ${auditProgress.pages_total} صفحه`: 'تحلیل تجاری و جمع‌بندی'}</span></div>{auditProgress.current_url&&<small className="audit-progress-url" dir="ltr">{auditProgress.current_url}</small>}</div>}<form className="composer" onSubmit={send}><input ref={fileRef} type="file" multiple accept="image/png,image/jpeg,image/webp,application/pdf,.docx,.xlsx,.txt,.md,.csv,.json,.log" hidden onChange={addFiles}/><button type="button" className="attach-button" title="افزودن فایل" onClick={()=>fileRef.current?.click()}>＋</button><textarea dir="auto" value={prompt} onChange={e=>setPrompt(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();void send()}}} placeholder="پیام خود را بنویسید یا فایل و تصویر پیوست کنید..." rows={1}/><button className="send-button" type="submit" disabled={busy||(!prompt.trim()&&!files.length)}>↑</button></form>
+    {detectedUrl&&<div className="link-analysis-action"><span>لینک سایت شناسایی شد</span><button type="button" onClick={()=>void analyzeLink()} disabled={aiReviewBusy||busy}>{aiReviewBusy?'در حال بررسی و تحلیل...':'✦ تحلیل کامل سایت'}</button></div>}{aiReviewBusy&&auditProgress&&<div className="audit-progress audit-progress-compact" role="status" aria-live="polite"><div className="audit-progress-heading"><span>{auditProgress.message}</span><b>{auditProgress.percent}%</b></div><div className="audit-progress-track" dir="ltr"><i style={{width:`${auditProgress.percent}%`}}/></div><div className="audit-progress-meta"><span>{auditProgress.pages_completed!==undefined?`${auditProgress.pages_completed} صفحه بررسی‌شده`: 'در حال آماده‌سازی'}</span><span>{auditProgress.pages_total?`هدف: ${auditProgress.pages_total} صفحه`: 'تحلیل تجاری و جمع‌بندی'}</span></div>{auditProgress.current_url&&<small className="audit-progress-url" dir="ltr">{auditProgress.current_url}</small>}</div>}<form className="composer" onSubmit={send}><input ref={fileRef} type="file" multiple accept="image/png,image/jpeg,image/webp,application/pdf,.docx,.xlsx,.txt,.md,.csv,.json,.log" hidden onChange={addFiles}/><button type="button" className="attach-button" title="افزودن فایل" onClick={()=>fileRef.current?.click()}>＋</button><textarea dir="auto" value={prompt} onChange={e=>setPrompt(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();void send()}}} placeholder="پیام خود را بنویسید یا فایل و تصویر پیوست کنید..." rows={1}/><button className="send-button" type="submit" disabled={busy||(!prompt.trim()&&!files.length)}>↑</button></form>
     <div className="composer-foot"><span>Enter برای ارسال · Shift + Enter برای خط جدید</span><span>پاسخ‌های هوش مصنوعی را در موارد مهم بررسی کن.</span></div>
    </footer>}
   </main>

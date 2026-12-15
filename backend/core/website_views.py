@@ -235,13 +235,13 @@ def website_audit_crawl(request):
         return _error("invalid_json")
     try:
         target=validate_target_url(payload.get("url"))
-        max_pages=int(payload.get("max_pages",20))
-        if not 2<=max_pages<=20:
-            raise WebsiteAuditError("invalid_page_limit","Page limit must be between 2 and 20.")
+        max_pages=int(payload.get("max_pages",5000))
+        if not 2<=max_pages<=5000:
+            raise WebsiteAuditError("invalid_page_limit","Page limit must be between 2 and 5000.")
     except (WebsiteAuditError,TypeError,ValueError) as exc:
         if isinstance(exc,WebsiteAuditError):
             return _error({"code":exc.code,"message":exc.message},exc.status)
-        return _error({"code":"invalid_page_limit","message":"Page limit must be an integer between 2 and 20."})
+        return _error({"code":"invalid_page_limit","message":"Page limit must be an integer between 2 and 5000."})
 
     prospect=None
     prospect_id=payload.get("prospect_id")
