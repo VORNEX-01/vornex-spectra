@@ -42,20 +42,34 @@ export function buildAuditMarkdown(a: any, r: any) {
     out.push('');
   }
   const rawFindings = Array.isArray(a?.result?.findings) ? a.result.findings : [];
-  if (rawFindings.length) {
+  const findingGroups = new Map<string, any>();
+  rawFindings.forEach((item: any) => {
+    const key = [item?.category || '', item?.title || '', item?.severity || ''].join('|').toLowerCase();
+    const current = findingGroups.get(key);
+    const url = item?.evidence?.source_url;
+    if (!current) {
+      const clone = { ...item, evidence: { ...(item.evidence || {}), details: { ...(item.evidence?.details || {}), affected_pages: url ? [url] : [] } } };
+      findingGroups.set(key, clone);
+    } else if (url && !current.evidence.details.affected_pages.includes(url)) {
+      current.evidence.details.affected_pages.push(url);
+    }
+  });
+  const groupedFindings = [...findingGroups.values()];
+  if (groupedFindings.length) {
     out.push('## یافته‌های فنی مستند', '');
-    rawFindings.slice(0, 40).forEach((item: any, index: number) => {
+    groupedFindings.slice(0, 40).forEach((item: any, index: number) => {
       const evidence = item.evidence || {};
       out.push('### ' + (index + 1) + '. ' + (item.title || 'یافته فنی') + ' · ' + (item.severity || 'نامشخص'));
       if (evidence.source_url) out.push('- صفحه: ' + evidence.source_url);
+      if ((evidence.details?.affected_pages || []).length > 1) out.push('- تکرار در ' + evidence.details.affected_pages.length + ' صفحه از نمونه بررسی‌شده.');
       out.push(item.description || 'شرح یافته ثبت نشده است.');
       if (item.business_impact) out.push('- اثر احتمالی: ' + item.business_impact);
       if (item.recommendation) out.push('- اقدام اصلاحی: ' + item.recommendation);
       out.push('');
     });
-    if (rawFindings.length > 40) out.push('- ' + (rawFindings.length - 40) + ' یافته دیگر در داده خام گزارش ذخیره شده‌اند.', '');
+    if (groupedFindings.length > 40) out.push('- ' + (groupedFindings.length - 40) + ' یافته دیگر در داده خام گزارش ذخیره شده‌اند.', '');
   }
-  const detailedFindings = rawFindings.filter((item: any) => item?.evidence?.details);
+  const detailedFindings = groupedFindings.filter((item: any) => item?.evidence?.details);
   if (detailedFindings.length) {
     out.push('## شواهد دقیق یافته‌ها', '');
     detailedFindings.forEach((item: any) => {

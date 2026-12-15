@@ -16,6 +16,7 @@ class Conversation(models.Model):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.CASCADE, related_name="spectra_conversations")
     title = models.CharField(max_length=180, default="New conversation")
     selected_model = models.CharField(max_length=100, default="gemini-3.8-flash")
+    is_pinned = models.BooleanField(default=False)
     context_summary = models.TextField(blank=True, default="")
     summary_message_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)

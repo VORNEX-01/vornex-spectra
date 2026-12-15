@@ -103,8 +103,10 @@ class GeminiVerifiedModelCatalogTests(SimpleTestCase):
             SimpleNamespace(name="models/gemini-3.8-live", supported_generation_methods=["generateContent"]),
             SimpleNamespace(name="models/gemini-embedding-001", supported_generation_methods=["embedContent"]),
         ]
-        ids = [item["id"] for item in GeminiProvider().list_models()]
-        self.assertEqual(ids, ["gemini-3.1-pro-preview", "gemini-3.8-flash"])
+        models = GeminiProvider().list_models()
+        ids = [item["id"] for item in models]
+        self.assertEqual(ids, ["gemini-3.8-flash"])
+        self.assertEqual([item["verification_status"] for item in models], ["smoke_tested"])
         client.return_value.models.list.assert_called_once()
 
     @patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"})
@@ -169,9 +171,10 @@ class OpenAIProviderTests(SimpleTestCase):
         }).encode())
         models = OpenAIProvider().list_models()
         ids = [item["id"] for item in models]
-        self.assertIn("gpt-6-luna", ids)
-        self.assertIn("gpt-6-astra", ids)
-        self.assertIn("gpt-4o-mini", ids)
+        self.assertEqual(ids, ["gpt-6-luna"])
+        self.assertEqual(models[0]["verification_status"], "smoke_tested")
+        self.assertNotIn("gpt-6-astra", ids)
+        self.assertNotIn("gpt-4o-mini", ids)
         self.assertNotIn("gpt-5.4-codex", ids)
         self.assertNotIn("text-embedding-3-large", ids)
         self.assertEqual(models[0]["group"], "recommended")

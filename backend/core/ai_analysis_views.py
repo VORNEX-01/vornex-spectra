@@ -5,6 +5,7 @@ from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 
 from core.ai.service import generate_text
+from core.ai.router import AIRouter
 from core.ai.types import Attachment
 from core.ai.exceptions import AIError, ProviderNotConfigured, ProviderRateLimitError
 from core.models import WebsiteAudit
@@ -14,6 +15,57 @@ logger = logging.getLogger(__name__)
 
 def _error(code, status=400):
     return JsonResponse({"error": code}, status=status)
+
+
+def _persian_language_ratio(value):
+    ignored = {"source_url", "page_url", "url", "supporting_quote", "provider", "model",
+               "category", "severity", "priority", "effort", "overall_assessment",
+               "field", "viewport", "evidence_type"}
+    samples = []
+    def walk(item):
+        if isinstance(item, dict):
+            for child_key, child in item.items():
+                if child_key not in ignored:
+                    walk(child)
+        elif isinstance(item, list):
+            for child in item:
+                walk(child)
+        elif isinstance(item, str) and item.strip():
+            samples.append(item)
+    walk(value)
+    letters = sum(1 for sample in samples for char in sample if char.isalpha())
+    persian = sum(1 for sample in samples for char in sample if 0x0600 <= ord(char) <= 0x06ff)
+    return persian / max(1, letters)
+
+
+def _localize_analysis(analysis, model):
+    if _persian_language_ratio(analysis) >= 0.42:
+        return analysis
+    prompt = (
+        "Translate every human-readable explanatory string value in this JSON into fluent Persian (Farsi). "
+        "Return valid JSON with exactly the same keys, arrays, objects, numbers, booleans, nulls, and enum values. "
+        "Do NOT translate URLs, model/provider identifiers, technical acronyms, enum values, or supporting_quote values. "
+        "Preserve supporting_quote strings byte-for-byte. Do not add, remove, or infer facts. JSON: "
+        + json.dumps(analysis, ensure_ascii=False)
+    )
+    try:
+        localized_response = generate_text(
+            prompt,
+            system_instruction="You are a precise Persian technical editor. Preserve structure and evidence exactly. Return JSON only.",
+            task="website_report_localization",
+            model=model,
+        )
+        raw = (localized_response.text or "").strip()
+        if raw.startswith(chr(96) * 3):
+            raw = raw.strip(chr(96))
+            if raw.lower().startswith("json"):
+                raw = raw[4:].strip()
+        localized = json.loads(raw)
+        if isinstance(localized, dict) and isinstance(localized.get("opportunities"), list):
+            return localized
+    except Exception:
+        logger.warning("Could not localize website analysis output; retaining original response.", exc_info=True)
+    return analysis
 
 
 @require_POST
@@ -27,6 +79,16 @@ def analyze_website_audit(request, audit_id):
         return _error("audit_not_found", 404)
     if audit.status != WebsiteAudit.Status.COMPLETED or not isinstance(audit.result, dict):
         return _error("audit_not_completed", 409)
+
+    try:
+        payload = json.loads(request.body) if request.body and request.content_type == "application/json" else {}
+    except (ValueError, UnicodeDecodeError):
+        return _error("invalid_json", 400)
+    if not isinstance(payload, dict):
+        return _error("invalid_json", 400)
+    selected_model = str(payload.get("model") or "").strip()[:100]
+    if selected_model and AIRouter().provider_name_for_model(selected_model) is None:
+        return _error("model_not_available", 400)
 
     result = audit.result
     findings = result.get("findings") or []
@@ -224,6 +286,7 @@ def analyze_website_audit(request, audit_id):
             ),
             task="website_opportunity_analysis",
             attachments=visual_attachment,
+            model=selected_model or None,
         )
     except ProviderNotConfigured:
         return _error("ai_provider_not_configured", 503)
@@ -248,6 +311,7 @@ def analyze_website_audit(request, audit_id):
         return _error("ai_response_not_valid_json", 502)
     if not isinstance(analysis, dict) or not isinstance(analysis.get("opportunities"), list):
         return _error("ai_response_schema_invalid", 502)
+    analysis = _localize_analysis(analysis, response.model or selected_model or None)
 
     valid_indexes = {item["index"] for item in normalized}
     opportunities = []

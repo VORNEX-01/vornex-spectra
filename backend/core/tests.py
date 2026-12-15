@@ -5,7 +5,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from core.models import Conversation, ChatMessage, ChatAttachment
-from core.ai.views import _load_recent_attachments
+from core.ai.views import _load_recent_attachments, _attach_public_url_context
 from core.ai.files import prepare_upload
 from core.ai.types import AIResponse
 
@@ -64,6 +64,53 @@ class ConversationManagementTests(TestCase):
         response = self.client.patch(f"/api/ai/conversations/{self.conversation.id}/", data='{"title":"  "}', content_type="application/json")
         self.assertEqual(response.status_code, 400)
 
+    def test_pin_conversation_and_list_pinned_first(self):
+        other = Conversation.objects.create(title="Newer unpinned")
+        response = self.client.patch(
+            f"/api/ai/conversations/{self.conversation.id}/",
+            data='{"pinned":true}',
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["pinned"])
+        listing = self.client.get("/api/ai/conversations/")
+        self.assertEqual(listing.json()["items"][0]["id"], str(self.conversation.id))
+        self.assertTrue(listing.json()["items"][0]["pinned"])
+        self.assertEqual(listing.json()["items"][1]["id"], str(other.id))
+
+
+class ChatPublicUrlContextTests(TestCase):
+    @patch("core.website_audit.inspect_website")
+    def test_chat_attaches_retrieved_page_evidence_for_public_url(self, inspect):
+        inspect.return_value = {
+            "result": {
+                "final_url": "https://example.test/repo",
+                "http_status": 200,
+                "page_data": {
+                    "title": "Project repository",
+                    "description": "A Django and React project",
+                    "content_summary": {
+                        "headings": ["Overview"],
+                        "paragraphs": ["A full-stack application."],
+                        "calls_to_action": [],
+                        "navigation_labels": ["Code"],
+                    },
+                    "link_urls": ["https://example.test/repo/issues"],
+                },
+            }
+        }
+        result = _attach_public_url_context("بررسی کن https://example.test/repo")
+        self.assertIn("Project repository", result)
+        self.assertIn("A full-stack application.", result)
+        self.assertIn("untrusted website content", result)
+        inspect.assert_called_once_with("https://example.test/repo", timeout_ms=12000, capture_screenshots=False)
+
+    @patch("core.website_audit.inspect_website")
+    def test_chat_does_not_fetch_when_no_url_is_present(self, inspect):
+        prompt = "این پروژه را از نظر معماری بررسی کن"
+        self.assertEqual(_attach_public_url_context(prompt), prompt)
+        inspect.assert_not_called()
+
 
 class PersistentAttachmentTests(TestCase):
     def setUp(self):
@@ -113,6 +160,9 @@ class _FakeGemini:
 class _FakeRouter:
     def _provider(self, name):
         return _FakeGemini()
+
+    def provider_for_model(self, model):
+        return _FakeGemini() if str(model).startswith("gemini-") else None
 
 
 @override_settings(DEBUG=True)

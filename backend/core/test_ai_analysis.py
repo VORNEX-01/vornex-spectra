@@ -96,10 +96,10 @@ class WebsiteAIAnalysisTests(TestCase):
         self.assertEqual(len(payload["company_snapshot"]), 1)
         self.assertEqual(payload["company_snapshot"][0]["supporting_quote"], "We build custom e-commerce websites for independent retailers.")
         self.assertNotIn("recommended_outreach", payload)
-        self.assertNotIn("\"outreach_draft\":", generate.call_args.args[0])
-        self.assertNotIn("confirmed_vornex_profile", generate.call_args.args[0])
-        self.assertIn("site_content", generate.call_args.args[0])
-        self.assertEqual(generate.call_args.kwargs["task"], "website_opportunity_analysis")
+        self.assertNotIn("\"outreach_draft\":", generate.call_args_list[0].args[0])
+        self.assertNotIn("confirmed_vornex_profile", generate.call_args_list[0].args[0])
+        self.assertIn("site_content", generate.call_args_list[0].args[0])
+        self.assertEqual(generate.call_args_list[0].kwargs["task"], "website_opportunity_analysis")
         self.audit.refresh_from_db()
         self.assertIn("ai_analysis", self.audit.result)
         self.assertEqual(len(self.audit.result["ai_analysis"]["opportunities"]), 1)
@@ -147,6 +147,31 @@ class WebsiteAIAnalysisTests(TestCase):
         self.assertEqual(response.json()["visual_review_status"], "completed")
         self.audit.refresh_from_db()
         self.assertEqual(self.audit.result["ai_analysis"]["visual_review"][0]["severity"], "medium")
+
+
+    @patch("core.ai_analysis_views.AIRouter")
+    @patch("core.ai_analysis_views.generate_text")
+    def test_analysis_uses_explicitly_selected_provider_model(self, generate, router_cls):
+        router_cls.return_value.provider_name_for_model.return_value = "openai"
+        generate.return_value = AIResponse(
+            text=json.dumps({
+                "executive_summary": "خلاصه فارسی",
+                "overall_assessment": "mixed",
+                "opportunities": [],
+                "company_snapshot": [],
+                "limitations": [],
+                "next_step": "بررسی شواهد",
+            }, ensure_ascii=False),
+            provider="openai", model="gpt-6-luna",
+        )
+        response = self.client.post(
+            reverse("website-audit-ai-analysis", args=[self.audit.id]),
+            data=json.dumps({"model": "gpt-6-luna"}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(generate.call_args.kwargs["model"], "gpt-6-luna")
+        self.assertEqual(response.json()["model"], "gpt-6-luna")
 
     def test_analysis_rejects_another_owners_audit(self):
         other = get_user_model().objects.create_user(username="other-ai-audit", password="test-pass-12345")

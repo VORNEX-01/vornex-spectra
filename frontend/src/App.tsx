@@ -6,11 +6,12 @@ import Prospects from './Prospects'
 import Strategy from './Strategy'
 import './Redesign.css'
 import './Identity.css'
+import './FinalPolish.css'
 import { buildAuditMarkdown } from './auditReport'
 
 type Message = { id: string; role: 'user' | 'assistant'; text: string; files?: string[]; model?: string }
 type Model = { id: string; name: string; provider: string; group: 'recommended' | 'reasoning' | 'fast' | 'general'; capability?: string; available?: boolean; verification_status?: string }
-type Conversation = { id: string; title: string; model: string }
+type Conversation = { id: string; title: string; model: string; pinned?: boolean }
 type AuditHistoryItem = { id: string; page_title?: string; final_url?: string; submitted_url?: string; created_at: string; http_status?: number | null; status: string }
 type AuditProgress = { percent: number; message: string; stage: string; pages_completed?: number; pages_total?: number; current_url?: string }
 
@@ -276,6 +277,20 @@ function App() {
     }
   }
 
+  const togglePin = async (conversation: Conversation) => {
+    try {
+      const response = await apiFetch('/api/ai/conversations/' + conversation.id + '/', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinned: !conversation.pinned }),
+      })
+      if (!response.ok) throw new Error('تغییر وضعیت سنجاق گفتگو انجام نشد.')
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در سنجاق گفتگو.')
+    }
+  }
+
   const remove = async (id: string) => {
     if (!window.confirm('این گفت‌وگو و پیام‌های آن حذف شود؟')) return
     try {
@@ -391,10 +406,14 @@ function App() {
         .then(data => {
           if (Array.isArray(data?.models)) {
             setModels(data.models)
-            const selected = data.models.find((item: Model) => item.id === data.default_model)
-            if (selected?.provider === 'gemini' || selected?.provider === 'openai') setModelProvider(selected.provider)
+            setModel(current => {
+              if (data.models.some((item: Model) => item.id === current && item.available !== false)) return current
+              const fallback = data.default_model || data.models[0]?.id || ''
+              const selected = data.models.find((item: Model) => item.id === fallback)
+              if (selected?.provider === 'gemini' || selected?.provider === 'openai') setModelProvider(selected.provider)
+              return fallback
+            })
           }
-          if (data?.default_model) setModel(data.default_model)
         })
         .catch(() => {})
     } finally {
@@ -408,7 +427,7 @@ function App() {
   if(!targetUrl||aiReviewBusy||busy)return
   setAiReviewBusy(true);setAuditProgress({percent:1,stage:'queued',message:'در حال آماده‌سازی بررسی سایت'});setError('')
   try{
-   const auditResponse=await apiFetch('/api/audits/crawl/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:targetUrl,max_pages:250})})
+   const auditResponse=await apiFetch('/api/audits/crawl/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:targetUrl,max_pages:250,model})})
    let audit=await readApiJson(auditResponse)
    if(!auditResponse.ok)throw Error(audit?.error?.message||audit?.error||'بررسی فنی سایت آغاز نشد.')
    const auditId=audit.id
@@ -433,7 +452,7 @@ function App() {
    if(audit.status!=='completed')throw Error(audit.progress?.message||'خزش سایت کامل نشد؛ گزارش در تاریخچه با وضعیت خطا ثبت شده است.')
    const pageCount=audit.result?.crawl?.pages_inspected||audit.progress?.pages_completed||0
    setAuditProgress({percent:88,stage:'ai_analysis',message:`${pageCount} صفحه بررسی شد؛ در حال تحلیل کیفیت سایت، تجربه کاربری و شواهد فنی`,pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||250})
-   const analysisResponse=await apiFetch('/api/audits/'+auditId+'/analyze/',{method:'POST'})
+   const analysisResponse=await apiFetch('/api/audits/'+auditId+'/analyze/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model})})
    let report=await readApiJson(analysisResponse)
    if(!analysisResponse.ok){
     report={
@@ -468,12 +487,13 @@ function App() {
   <aside className={'sidebar '+(sidebar?'sidebar-open':'')}>
    <div className="brand"><div className="brand-logo">V<span/></div><div><b>VORNEX<span>.</span></b><small>S P E C T R A</small></div><button className="mobile-close" onClick={()=>setSidebar(false)}>×</button></div>
    <button className="new-chat" onClick={newChat}><span>＋</span> گفتگوی جدید <kbd>⌘ K</kbd></button>
+   <button className="sidebar-audit-button" onClick={()=>void openAuditHistory()}>گزارش‌های بررسی سایت</button>
    <div className="section-label">فضای کاری</div><button className={'nav-active '+(workspace==='chat'?'':'nav-secondary')} onClick={()=>setWorkspace('chat')}><span>✳</span> دستیار هوشمند <i>01</i></button><button className={'nav-active '+(workspace==='prospects'?'':'nav-secondary')} onClick={()=>setWorkspace('prospects')}><span>⌖</span> مشتریان بالقوه <i>02</i></button>
    <button className={'nav-active nav-strategy '+(workspace==='strategy'?'':'nav-secondary')} onClick={()=>setWorkspace('strategy')}><span>◈</span> حافظه راهبردی و تحلیل نتایج <i>03</i></button>
    <div className="section-label history-label">گفتگوهای اخیر <span>{conversations.length}</span></div>
    <div className="history-list">{conversations.length===0?<p className="empty-history">هنوز گفتگویی ثبت نشده</p>:conversations.map(c=><div className={'history-row '+(current===c.id?'selected':'')} key={c.id}>
-    {editing===c.id?<input autoFocus value={editTitle} onChange={e=>setEditTitle(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void rename(c.id);if(e.key==='Escape')setEditing(null)}} onBlur={()=>void rename(c.id)}/>:<button className="history-title" onClick={()=>void openChat(c.id)}>{c.title}</button>}
-    <div className="history-actions"><button title="تغییر عنوان" onClick={()=>{setEditing(c.id);setEditTitle(c.title)}}>✎</button><button title="حذف گفتگو" onClick={()=>void remove(c.id)}>×</button></div>
+    {editing===c.id?<input autoFocus value={editTitle} onChange={e=>setEditTitle(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void rename(c.id);if(e.key==='Escape')setEditing(null)}} onBlur={()=>void rename(c.id)}/>:<button className="history-title" onClick={()=>void openChat(c.id)}>{c.pinned?'📌 ':''}{c.title}</button>}
+        <details className="history-menu"><summary aria-label="گزینه‌های گفتگو">···</summary><div className="history-menu-pop"><button onClick={()=>void togglePin(c)}>{c.pinned?'برداشتن سنجاق':'سنجاق گفتگو'}</button><button onClick={()=>{setEditing(c.id);setEditTitle(c.title)}}>تغییر نام</button><button className="danger" onClick={()=>void remove(c.id)}>حذف گفتگو</button></div></details>
    </div>)}</div>
    <div className="sidebar-bottom"><div className="privacy"><span>◈</span><div><b>کنترل کامل در دست توست</b><small>کلیدهای API فقط روی بک‌اند می‌مانند.</small></div></div><div className="profile"><div className="profile-avatar">V</div><div><b>VORNEX Workspace</b><small>Personal intelligence</small></div><span className="online-dot"/></div></div>
   </aside>
@@ -492,7 +512,7 @@ function App() {
       <div className="welcome-url-input"><input dir="ltr" type="url" inputMode="url" placeholder="https://company.com" value={quickUrl} onChange={e=>setQuickUrl(e.target.value)}/><button type="submit" disabled={!/^https?:\/\//i.test(quickUrl.trim())||aiReviewBusy||busy}>{aiReviewBusy?'در حال بررسی...':'شروع تحلیل سایت'}</button></div></form>
      <div className="capabilities"><span>⌕ تحقیق و تحلیل</span><i/><span>◈ مبتنی بر شواهد</span><i/><span>✧ چندرسانه‌ای</span></div>
      <div className="starter-grid">{starter.map(([icon,title,desc])=><button key={title} onClick={()=>applyStarter(desc)}><span className="starter-icon">{icon}</span><span className="starter-copy"><b>{title}</b><small>{desc}</small></span><i>‹</i></button>)}</div>
-    </div>:<div className="conversation"><div className="conversation-title"><span>گفتگوی جاری</span><small>{messages.length} پیام</small></div>{messages.map(m=><article className={'message '+m.role} key={m.id}><div className="message-avatar">{m.role==='assistant'?'✳':'V'}</div><div className="message-content"><div className="message-label">{m.role==='assistant'?'SPECTRA':'شما'} {m.model&&<small>{m.model}</small>}</div><Suspense fallback={<div className="markdown-loading">در حال آماده‌سازی نمایش متن...</div>}><ChatMarkdown text={m.text} copyText={copyText} copiedAction={copiedAction}/></Suspense>{m.role==='assistant'&&<div className="message-actions"><button type="button" onClick={()=>void copyText(m.text,m.id)}>{copiedAction===m.id?'کپی شد':'کپی پاسخ'}</button></div>}{m.files?.map(f=><div className="message-file" key={f}>▤ {f}</div>)}</div></article>)}{busy&&<article className="message assistant"><div className="message-avatar">✳</div><div className="message-content"><div className="message-label">SPECTRA</div><div className="typing"><i/><i/><i/> در حال تحلیل و آماده‌سازی پاسخ</div></div></article>}<div ref={bottomRef}/></div>}
+    </div>:<div className="conversation"><div className="conversation-title"><span>گفتگوی جاری</span><small>{messages.length} پیام</small></div>{messages.map(m=><article className={'message '+m.role} key={m.id}><div className="message-avatar">{m.role==='assistant'?'✳':'V'}</div><div className="message-content"><div className="message-label">{m.role==='assistant'?'SPECTRA':''} {m.model&&<small>{m.model}</small>}</div><Suspense fallback={<div className="markdown-loading">در حال آماده‌سازی نمایش متن...</div>}><ChatMarkdown text={m.text} copyText={copyText} copiedAction={copiedAction}/></Suspense>{m.role==='assistant'&&<div className="message-actions"><button type="button" onClick={()=>void copyText(m.text,m.id)}>{copiedAction===m.id?'کپی شد':'کپی پاسخ'}</button></div>}{m.files?.map(f=><div className="message-file" key={f}>▤ {f}</div>)}</div></article>)}{busy&&<article className="message assistant"><div className="message-avatar">✳</div><div className="message-content"><div className="message-label">SPECTRA</div><div className="typing"><i/><i/><i/> در حال تحلیل و آماده‌سازی پاسخ</div></div></article>}<div ref={bottomRef}/></div>}
    </section>}
    {workspace==='chat'&&<footer className="composer-area">
     {error&&<div className="error-box">{error}</div>}
@@ -500,7 +520,7 @@ function App() {
     <div className="composer-tools"><div className="model-picker-wrap"><button className={'model-picker '+(modelOpen?'open':'')} onClick={()=>{if(!modelOpen){const active=models.find(m=>m.id===model);setModelProvider((active?.provider as 'gemini'|'openai')||'gemini');setModelGroup(active?.group||'recommended')}setModelOpen(v=>!v)}}><span className="model-spark">✦</span><span>مدل</span><b>{model}</b></button>{modelOpen&&<div className="model-menu">
       <div className="model-menu-title">انتخاب مدل</div>
       <div className="model-tabs"><button className={modelProvider==="gemini"?"active":""} onClick={()=>{setModelProvider("gemini");setModelGroup("recommended")}}>Gemini</button><button className={modelProvider==="openai"?"active":""} onClick={()=>{setModelProvider("openai");setModelGroup("recommended")}}>GPT</button></div><div className="model-tabs">{visibleModelGroups.map(g=><button key={g.id} className={modelGroup===g.id?'active':''} onClick={()=>setModelGroup(g.id)}>{g.label}</button>)}</div>
-      {providerModels.length===0&&modelProvider==="openai"?<div className="model-empty"><b>در حال حاضر مدل GPT رایگان در دسترس نیست</b><span>فقط مدل‌هایی نمایش داده می‌شوند که هم با API Key شما در دسترس باشند و هم قیمت رسمی ورودی و خروجی آن‌ها صفر باشد. فهرست با هر بار بارگذاری از API و صفحه قیمت‌گذاری رسمی به‌روزرسانی می‌شود.</span></div>:models.length===0?<div className="model-empty"><b>هیچ مدل تأییدشده‌ای متصل نیست</b><span>وضعیت اتصال و کلید ارائه‌دهنده را بررسی کن. مدل‌های آزمایش‌نشده در فهرست نمایش داده نمی‌شوند.</span></div>:filteredModels.length?filteredModels.map(m=><button key={m.id} className={model===m.id?'chosen':''} onClick={()=>{setModel(m.id);setModelProvider(m.provider as 'gemini'|'openai');setModelOpen(false)}}><span>{m.name}</span>{model===m.id&&<i>✓</i>}<small>{m.provider} · {m.id}</small><small className="model-verification">آزمایش واقعی قبلی · وضعیت سهمیه ممکن است تغییر کند</small></button>):<div className="model-empty"><b>در این دسته مدل تأییدشده‌ای وجود ندارد</b><span>دسته‌های خالی پنهان می‌شوند؛ مدل‌های جدید پس از آزمایش واقعی اضافه خواهند شد.</span></div>}
+      {providerModels.length===0&&modelProvider==="openai"?<div className="model-empty"><b>در حال حاضر مدل GPT رایگان در دسترس نیست</b><span>فقط مدل‌هایی نمایش داده می‌شوند که هم با API Key شما در دسترس باشند و هم قیمت رسمی ورودی و خروجی آن‌ها صفر باشد. فهرست با هر بار بارگذاری از API و صفحه قیمت‌گذاری رسمی به‌روزرسانی می‌شود.</span></div>:models.length===0?<div className="model-empty"><b>هیچ مدل تأییدشده‌ای متصل نیست</b><span>وضعیت اتصال و کلید ارائه‌دهنده را بررسی کن. مدل‌های آزمایش‌نشده در فهرست نمایش داده نمی‌شوند.</span></div>:filteredModels.length?filteredModels.map(m=><button key={m.id} className={model===m.id?'chosen':''} onClick={()=>{setModel(m.id);setModelProvider(m.provider as 'gemini'|'openai');setModelOpen(false)}}><span>{m.name}</span>{model===m.id&&<i>✓</i>}<small>{m.provider} · {m.id}</small><small className="model-verification">{m.verification_status === "verified" ? "تست پاسخ موفق" : "موجود در کاتالوگ API · بدون تست زنده"}</small></button>):<div className="model-empty"><b>در این دسته مدل تأییدشده‌ای وجود ندارد</b><span>دسته‌های خالی پنهان می‌شوند؛ مدل‌های جدید پس از آزمایش واقعی اضافه خواهند شد.</span></div>}
      <div className="model-menu-note">تغییر مدل، تاریخچه همین گفتگو را تغییر نمی‌دهد.</div>
      </div>}</div><span className="model-hint">زمینه گفتگو بین مدل‌های متصل مشترک است.</span></div>
     {detectedUrl&&<div className="link-analysis-action"><span>لینک سایت شناسایی شد</span><button type="button" onClick={()=>void analyzeLink()} disabled={aiReviewBusy||busy}>{aiReviewBusy?'در حال بررسی و تحلیل...':'✦ تحلیل کامل سایت'}</button></div>}{aiReviewBusy&&auditProgress&&<div className="audit-progress audit-progress-compact" role="status" aria-live="polite"><div className="audit-progress-heading"><span>{auditProgress.message}</span><b>{auditProgress.percent}%</b></div><div className="audit-progress-track" dir="ltr"><i style={{width:`${auditProgress.percent}%`}}/></div><div className="audit-progress-meta"><span>{auditProgress.pages_completed!==undefined?`${auditProgress.pages_completed} صفحه بررسی‌شده`: 'در حال آماده‌سازی'}</span><span>{auditProgress.pages_total?`هدف: ${auditProgress.pages_total} صفحه`: 'تحلیل تجاری و جمع‌بندی'}</span></div>{auditProgress.current_url&&<small className="audit-progress-url" dir="ltr">{auditProgress.current_url}</small>}</div>}<form className="composer" onSubmit={send}><input ref={fileRef} type="file" multiple accept="image/png,image/jpeg,image/webp,application/pdf,.docx,.xlsx,.txt,.md,.csv,.json,.log" hidden onChange={addFiles}/><button type="button" className="attach-button" title="افزودن فایل" onClick={()=>fileRef.current?.click()}>＋</button><textarea dir="auto" value={prompt} onChange={e=>setPrompt(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();void send()}}} placeholder="پیام خود را بنویسید یا فایل و تصویر پیوست کنید..." rows={1}/><button className="send-button" type="submit" aria-label="ارسال پیام" title="ارسال پیام" disabled={busy||(!prompt.trim()&&!files.length)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.7 2.3 14.2 21c-.4 1-1.8 1-2.2 0l-2.5-6.5-6.5-2.5c-1-.4-1-1.8 0-2.2l18.7-7.5Z"/><path d="m9.5 14.5 5-5"/></svg></button></form>

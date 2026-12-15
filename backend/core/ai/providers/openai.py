@@ -17,6 +17,8 @@ class OpenAIProvider(AIProvider):
     name = "openai"
     API = "https://api.openai.com/v1"
     PRIORITY = ("gpt-6", "gpt-5.4", "gpt-5.3", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o")
+    # Snapshot of models that passed a live minimal-response test with the configured API key.
+    VERIFIED_MODEL_IDS = frozenset({"gpt-6-luna"})
 
     def __init__(self):
         self.api_key = os.getenv("OPENAI_API_KEY", "").strip()
@@ -61,6 +63,7 @@ class OpenAIProvider(AIProvider):
             ids = [item.get("id", "") for item in raw
                    if item.get("id", "").startswith("gpt-")
                    and not any(term in item.get("id", "").lower() for term in excluded)]
+            ids = [model for model in ids if model in self.VERIFIED_MODEL_IDS]
             def score(model):
                 for index, prefix in enumerate(self.PRIORITY):
                     if model == prefix or model.startswith(prefix + "-"):
@@ -72,7 +75,7 @@ class OpenAIProvider(AIProvider):
                 "id": model, "name": model.upper().replace("-", " "),
                 "provider": self.name, "available": True,
                 "group": "recommended" if index == 0 else ("reasoning" if any(x in model for x in ("-pro", "reasoning")) else "general"),
-                "capability": "chat", "verification_status": "listed_by_api_key",
+                "capability": "chat", "verification_status": "smoke_tested",
             } for index, model in enumerate(ids)]
         except Exception:
             logger.exception("Could not retrieve OpenAI model catalogue")
