@@ -78,15 +78,15 @@ def validate_target_url(raw_url):
 def build_findings(url, page_data, response_status, headers, observed_at):
     findings = []
 
-    def add(category, severity, title, observation, impact, recommendation, confidence=0.98):
+    def add(category, severity, title, observation, impact, recommendation, confidence=0.98, evidence_detail=None):
+        evidence = {"source_url": url, "observed_at": observed_at.isoformat(), "observation": observation}
+        if evidence_detail:
+            evidence["details"] = evidence_detail
         findings.append({
             "category": category, "severity": severity, "state": "observed",
             "title": title, "description": observation,
             "business_impact": impact, "recommendation": recommendation,
-            "confidence": confidence, "evidence": {
-                "source_url": url, "observed_at": observed_at.isoformat(),
-                "observation": observation,
-            },
+            "confidence": confidence, "evidence": evidence,
         })
 
     if response_status is not None and response_status >= 400:
@@ -168,7 +168,8 @@ def build_findings(url, page_data, response_status, headers, observed_at):
         add("accessibility", "medium", "پیوندهای بدون نام دسترس‌پذیر شناسایی شدند",
             f"برای {page_data['links_missing_name']} پیوند، نام دسترس‌پذیر شناسایی نشد.",
             "کاربران صفحه‌خوان ممکن است هدف این پیوندها را متوجه نشوند.",
-            "برای هر پیوند معنادار، متن توصیفی یا نام دسترس‌پذیر تعریف کنید.")
+            "برای هر پیوند معنادار، متن توصیفی یا نام دسترس‌پذیر تعریف کنید.",
+            evidence_detail={"affected_elements": page_data.get("links_missing_name_items", [])[:20], "total_affected": page_data.get("links_missing_name", 0)})
     if page_data.get("contrast_low_count", 0) >= 3 and page_data.get("contrast_sample_count", 0) >= 5:
         add("accessibility", "medium", "احتمال کنتراست پایین در بخشی از متن‌ها",
             f"در {page_data['contrast_low_count']} مورد از {page_data['contrast_sample_count']} نمونه، نسبت کنتراست محاسبه‌شده کمتر از آستانه متناسب با اندازه و وزن متن بود.",
@@ -197,6 +198,7 @@ def build_findings(url, page_data, response_status, headers, observed_at):
             "Small controls can be harder to activate accurately on touch screens, especially for users with motor impairments.",
             "Increase key interactive targets toward approximately 44x44 CSS pixels and provide adequate spacing.",
             confidence=0.78,
+            evidence_detail={"viewport_width": mobile.get("viewport_width"), "affected_elements": mobile.get("small_tap_targets", [])[:12], "total_affected": mobile.get("small_tap_target_count", 0)},
         )
 
     canonical = page_data.get("canonical") or ""
@@ -432,14 +434,18 @@ def inspect_website(raw_url, timeout_ms=20000, capture_screenshots=True):
 
             page.route("**/*", guard_request)
             response = page.goto(target["url"], wait_until="domcontentloaded", timeout=timeout_ms)
-            page.wait_for_timeout(700)
+            page.wait_for_timeout(180 if not capture_screenshots else 300)
             page_data = page.evaluate("""() => {
               const text = (value) => (value || '').trim();
               const images = [...document.images];
               const buttons = [...document.querySelectorAll('button,[role="button"]')];
               const accessibleName = (el) => text(el.getAttribute('aria-label')) ||
-                text(el.getAttribute('aria-labelledby') && document.getElementById(el.getAttribute('aria-labelledby'))?.innerText) ||
-                text(el.innerText) || text(el.getAttribute('title'));
+                text((el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.innerText || '').join(' ')) ||
+                text(el.labels ? [...el.labels].map(label => label.innerText).join(' ') : '') ||
+                text(el.innerText) || text(el.value) || text(el.getAttribute('title')) || text(el.getAttribute('alt'));
+              const safeElementUrl = (el) => { try { const u = new URL(el.href); return u.origin + u.pathname; } catch { return ''; } };
+              const elementSelector = (el) => el.id ? el.tagName.toLowerCase() + '#' + el.id :
+                el.className && typeof el.className === 'string' ? el.tagName.toLowerCase() + '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : el.tagName.toLowerCase();
               const inputs = [...document.querySelectorAll('input:not([type="hidden"]),select,textarea')];
               const unlabeledInputs = inputs.filter(el => !el.labels?.length && !el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby'));
               const nav = performance.getEntriesByType('navigation')[0];
@@ -452,7 +458,10 @@ def inspect_website(raw_url, timeout_ms=20000, capture_screenshots=True):
                 previousHeadingLevel = level;
               }
               const links = [...document.querySelectorAll('a[href]')];
-              const linksMissingName = links.filter(el => !accessibleName(el) && !el.querySelector('img[alt]')).length;
+              const unnamedLinks = links.filter(el => !accessibleName(el) &&
+                ![...el.querySelectorAll('img')].some(img => text(img.getAttribute('alt'))));
+              const linksMissingName = unnamedLinks.length;
+              const linksMissingNameItems = unnamedLinks.slice(0, 20).map(el => ({selector: elementSelector(el), href: safeElementUrl(el), text: text(el.innerText).slice(0, 100), aria_label: text(el.getAttribute('aria-label')).slice(0, 100), title: text(el.getAttribute('title')).slice(0, 100), image_alt: text(el.querySelector('img')?.getAttribute('alt')).slice(0, 100)}));
               const robotsDirectives = [...document.querySelectorAll('meta[name="robots" i],meta[name="googlebot" i]')].map(el => text(el.content)).filter(Boolean).join(', ');
               const jsonld = [...document.querySelectorAll('script[type="application/ld+json"]')];
               let jsonldInvalidCount = 0;
@@ -553,6 +562,7 @@ def inspect_website(raw_url, timeout_ms=20000, capture_screenshots=True):
                 main_landmark_count: document.querySelectorAll('main,[role="main"]').length,
                 headings_skipped_levels: skippedHeadingLevels,
                 links_missing_name: linksMissingName,
+                links_missing_name_items: linksMissingNameItems,
                 contrast_sample_count: contrastSampleCount,
                 contrast_low_count: contrastLowCount,
                 h1_count: document.querySelectorAll('h1').length,
@@ -590,7 +600,7 @@ def inspect_website(raw_url, timeout_ms=20000, capture_screenshots=True):
                     logger.warning("Desktop screenshot capture failed for %s: %s", page.url, type(exc).__name__)
                     screenshot = None
             page.set_viewport_size({"width": 390, "height": 844})
-            page.wait_for_timeout(120)
+            page.wait_for_timeout(60 if capture_screenshots else 0)
             mobile_screenshot = None
             if capture_screenshots:
                 try:
@@ -640,18 +650,20 @@ def inspect_website(raw_url, timeout_ms=20000, capture_screenshots=True):
                 small_tap_target_count: smallTargets.length,
                 small_tap_targets: smallTargets.slice(0, 12).map(el => ({
                   tag: el.tagName.toLowerCase(),
+                  selector: el.id ? el.tagName.toLowerCase() + '#' + el.id : el.className && typeof el.className === 'string' ? el.tagName.toLowerCase() + '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : el.tagName.toLowerCase(),
                   text: (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().slice(0, 70),
-                  width: Math.round(el.getBoundingClientRect().width),
-                  height: Math.round(el.getBoundingClientRect().height)
+                  href: el.href ? (() => { try { const u = new URL(el.href); return u.origin + u.pathname; } catch { return ''; } })() : '',
+                  width: Math.round(el.getBoundingClientRect().width), height: Math.round(el.getBoundingClientRect().height)
                 })),
                 overflow_elements: overflowers
               };
             }""")
             page.set_viewport_size({"width": 1440, "height": 1000})
-            page_data["keyboard_focus"] = inspect_keyboard_focus(page, max_steps=40)
-            page_data["keyboard_focus_candidate_count"] = page_data["keyboard_focus"]["candidate_count"]
-            page_data["keyboard_focus_focused_count"] = page_data["keyboard_focus"]["focused_count"]
-            page_data["keyboard_focus_missing_indicator_count"] = page_data["keyboard_focus"]["missing_indicator_count"]
+            if capture_screenshots:
+                page_data["keyboard_focus"] = inspect_keyboard_focus(page, max_steps=30)
+                page_data["keyboard_focus_candidate_count"] = page_data["keyboard_focus"]["candidate_count"]
+                page_data["keyboard_focus_focused_count"] = page_data["keyboard_focus"]["focused_count"]
+                page_data["keyboard_focus_missing_indicator_count"] = page_data["keyboard_focus"]["missing_indicator_count"]
             headers = {key.lower(): value for key, value in (response.headers.items() if response else [])}
             status = response.status if response else None
             observed_at = timezone.now()
@@ -912,7 +924,7 @@ def _crawl_page_priority(raw_url):
     return 20
 
 
-def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_callback=None):
+def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=15000, progress_callback=None):
     from collections import deque
 
     try:
@@ -968,11 +980,13 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_ca
         item["url"] for item in sitemap["errors"] if item.get("reason") == "robots_disallowed"
     }
     sitemap_urls_seen = 0
+    page_budget_exhausted = False
 
     # Sitemap URLs are considered after the root page; every URL is independently validated.
     sitemap_candidates = sorted(sitemap["candidates"], key=lambda item: (_crawl_page_priority(item["url"]), item["url"]))
     for item in sitemap_candidates:
         if len(queued) >= max_pages:
+            page_budget_exhausted = True
             break
         try:
             candidate = validate_target_url(item["url"])
@@ -991,7 +1005,7 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_ca
             if len(queue) < max_pages:
                 queue.append(normalized)
     pages_total_estimate = len(queued)
-    queue = deque(sorted(queue, key=lambda item: (_crawl_page_priority(item), item)))
+    queue = deque(sorted(queue, key=lambda item: (0 if item == root_url else 1, _crawl_page_priority(item), item)))
     emit_progress("crawling", "شروع بررسی صفحات عمومی سایت", 14, root_url)
 
     while queue and len(visited) < max_pages:
@@ -1030,6 +1044,9 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_ca
                 "calls_to_action": summary.get("calls_to_action", [])[:15],
                 "navigation_labels": summary.get("navigation_labels", [])[:12],
                 "mobile_layout": result.get("page_data", {}).get("mobile_layout", {}),
+                "links_missing_name": result.get("page_data", {}).get("links_missing_name", 0),
+                "links_missing_name_items": result.get("page_data", {}).get("links_missing_name_items", [])[:20],
+                "keyboard_focus_missing_indicator_count": result.get("page_data", {}).get("keyboard_focus_missing_indicator_count"),
             })
             pages.append({
                 "url": target["url"], "final_url": result.get("final_url"),
@@ -1064,13 +1081,16 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_ca
                 if not _robots_allows(robots, normalized):
                     skipped_robots_disallowed.add(normalized)
                     continue
-                if normalized not in queued and len(queued) < max_pages:
-                    queued.add(normalized)
-                    pages_total_estimate = len(queued)
-                    queued_from[normalized] = target["url"]
-                    if len(visited) + len(queue) < max_pages:
-                        queue.append(normalized)
-            queue = deque(sorted(queue, key=lambda item: (_crawl_page_priority(item), item)))
+                if normalized not in queued:
+                    if len(queued) < max_pages:
+                        queued.add(normalized)
+                        pages_total_estimate = len(queued)
+                        queued_from[normalized] = target["url"]
+                        if len(visited) + len(queue) < max_pages:
+                            queue.append(normalized)
+                    else:
+                        page_budget_exhausted = True
+            queue = deque(sorted(queue, key=lambda item: (0 if item == root_url else 1, _crawl_page_priority(item), item)))
         except WebsiteAuditError as exc:
             logger.exception("Website page inspection failed (%s)", exc.code)
             pages.append({
@@ -1133,7 +1153,7 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_ca
                 "pages_failed": len(pages) - len(completed_pages),
                 "internal_links_discovered": discovered_link_count,
                 "discovered_urls_total": len(queued),
-                "crawl_limit_reached": bool(queue),
+                "crawl_limit_reached": bool(queue) or page_budget_exhausted,
                 "broken_links": broken_links,
                 "pages": pages,
                 "robots": {"state": robots["state"], "http_status": robots["status"]},

@@ -94,6 +94,33 @@ class WebsiteTargetValidationTests(TestCase):
             self.assertEqual(finding["evidence"]["source_url"], "https://example.com/")
             self.assertEqual(finding["evidence"]["observed_at"], observed.isoformat())
 
+    def test_accessibility_and_mobile_findings_include_affected_element_evidence(self):
+        observed = datetime(2026, 12, 15, tzinfo=dt_timezone.utc)
+        data = {
+            "title": "Example", "description": "Description", "lang": "en",
+            "viewport": "width=device-width", "h1_count": 1,
+            "images_missing_alt": 0, "images_total": 1, "buttons_missing_name": 0,
+            "links_missing_name": 2,
+            "links_missing_name_items": [
+                {"selector": "a.icon-link", "href": "https://example.com/account", "text": ""},
+                {"selector": "a#search", "href": "https://example.com/search", "aria_label": ""},
+            ],
+            "mobile_layout": {
+                "viewport_width": 390, "small_tap_target_count": 5,
+                "small_tap_targets": [
+                    {"tag": "a", "selector": "a.icon-link", "text": "Account",
+                     "href": "https://example.com/account", "width": 24, "height": 24}
+                ],
+            },
+        }
+        findings = build_findings("https://example.com/", data, 200, {}, observed)
+        unnamed = next(item for item in findings if item["title"] == "پیوندهای بدون نام دسترس‌پذیر شناسایی شدند")
+        self.assertEqual(unnamed["evidence"]["details"]["total_affected"], 2)
+        self.assertEqual(unnamed["evidence"]["details"]["affected_elements"][0]["selector"], "a.icon-link")
+        mobile = next(item for item in findings if item["title"] == "Several mobile controls have small touch targets")
+        self.assertEqual(mobile["evidence"]["details"]["viewport_width"], 390)
+        self.assertEqual(mobile["evidence"]["details"]["affected_elements"][0]["width"], 24)
+
     def test_noindex_and_contrast_findings_require_actual_signals(self):
         observed = datetime(2026, 12, 13, tzinfo=dt_timezone.utc)
         data = {
@@ -152,6 +179,32 @@ class WebsiteCrawlTests(TestCase):
     def test_crawl_prioritizes_commercial_pages(self):
         self.assertLess(_crawl_page_priority("https://example.com/contact"), _crawl_page_priority("https://example.com/blog"))
         self.assertLess(_crawl_page_priority("https://example.com/services/web-design"), _crawl_page_priority("https://example.com/random"))
+
+    @patch("core.website_audit._discover_sitemap_urls")
+    @patch("core.website_audit._load_robots_policy", return_value={"state": "missing", "status": 404, "parser": None, "sitemaps": []})
+    @patch("core.website_audit.inspect_website")
+    def test_crawl_reports_page_budget_truncation_and_inspects_homepage_first(self, inspect, robots, sitemap):
+        root = "https://93.184.216.34/"
+        contact = "https://93.184.216.34/contact"
+        about = "https://93.184.216.34/about"
+        sitemap.return_value = {
+            "documents": [], "errors": [],
+            "candidates": [
+                {"url": contact, "from_sitemap": "https://93.184.216.34/sitemap.xml"},
+                {"url": about, "from_sitemap": "https://93.184.216.34/sitemap.xml"},
+            ],
+        }
+        def page(url):
+            return {"result": {
+                "submitted_url": url, "final_url": url, "http_status": 200, "title": url.rsplit("/", 1)[-1] or "Home",
+                "observed_at": datetime(2026, 12, 15, tzinfo=dt_timezone.utc).isoformat(),
+                "page_data": {"link_urls": []}, "findings": [], "scope": "test",
+            }, "screenshot": None, "mobile_screenshot": None}
+        inspect.side_effect = [page(root), page(contact)]
+        result = inspect_website_crawl(root, max_pages=2)["result"]
+        self.assertEqual(inspect.call_args_list[0].args[0], root)
+        self.assertEqual(result["crawl"]["pages_inspected"], 2)
+        self.assertTrue(result["crawl"]["crawl_limit_reached"])
 
     def test_crawl_rejects_page_limits_outside_safe_budget(self):
         for limit in (1, 5001, "many"):

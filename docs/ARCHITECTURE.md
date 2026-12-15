@@ -208,7 +208,7 @@ Develop locally first. Deploy only after the core workflow, privacy controls, au
 
 ## Bounded same-host crawl
 
-- POST /api/audits/crawl/ performs breadth-first inspection of internal anchor destinations. Server-side max_pages is constrained to 2-12; the current UI requests 8. A maximum of 40 discovered links are considered for queueing.
+- POST /api/audits/crawl/ performs same-host passive inspection of internal anchor destinations. The main analysis flow defaults to 250 pages per run; the API accepts explicit max_pages values from 2 to 5000. The homepage is inspected first, followed by commercially important public routes. The report discloses crawl-limit truncation and the discovered/inspected page counts.
 
 - Each candidate URL is independently normalized and validated; only the original hostname is eligible. External hosts, private/reserved IPs, sensitive query parameters, credentials, nonstandard ports, and unsupported schemes are skipped.
 

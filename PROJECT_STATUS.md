@@ -446,7 +446,7 @@ Still incomplete / not to be claimed:
 
 - Added inspect_website_crawl with a breadth-first same-host crawl. It deduplicates URLs, strips fragments, validates every discovered target independently, and skips external hosts, unsafe/private targets, unsupported schemes, credentials, and sensitive query parameters.
 
-- Crawl limits are enforced server-side: max_pages must be between 2 and 12; the UI requests 8 pages. At most 40 internal links are considered for queueing. Each page inspection continues to use the single-page passive browser policy: exact host, pinned public IPv4, GET/HEAD only, no WebSockets, no forms, and no active security tests.
+- The main website-analysis flow defaults to 250 pages per run for predictable turnaround; the API accepts explicit limits from 2 to 5000. The crawler prioritizes the homepage, contact, services, pricing, about, products, and portfolio pages. It reports whether the page cap was reached and never labels a bounded crawl as exhaustive. Each page inspection continues to use the single-page passive browser policy: exact host, pinned public IPv4, GET/HEAD only, no WebSockets, no forms, and no active security tests.
 
 - Crawl aggregates per-page URL/title/HTTP status, counts successful/failed inspections, and identifies visited internal destinations returning HTTP 4xx/5xx. Broken-link findings include the referring page and the observed HTTP response. This is bounded internal-page verification, not an exhaustive site-wide crawl.
 

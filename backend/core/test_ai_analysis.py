@@ -2,9 +2,8 @@ import json
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase
-from django.utils import timezone
 from django.urls import reverse
-from core.models import OwnerProfile, WebsiteAudit
+from core.models import WebsiteAudit
 from core.ai.types import AIResponse
 
 
@@ -51,7 +50,6 @@ class WebsiteAIAnalysisTests(TestCase):
 
     @patch("core.ai_analysis_views.generate_text")
     def test_analysis_is_limited_to_valid_audit_finding_references(self, generate):
-        OwnerProfile.objects.create(owner=self.user, confirmed_at=timezone.now())
         generate.return_value = AIResponse(
             text=json.dumps({
                 "executive_summary": "Two actionable observations.",
@@ -97,11 +95,9 @@ class WebsiteAIAnalysisTests(TestCase):
         self.assertIn("commercial impact remains uncertain", payload["opportunities"][0]["confidence_reason"])
         self.assertEqual(len(payload["company_snapshot"]), 1)
         self.assertEqual(payload["company_snapshot"][0]["supporting_quote"], "We build custom e-commerce websites for independent retailers.")
-        self.assertEqual(payload["recommended_outreach"]["language"], "en")
-        self.assertIn("custom e-commerce websites", payload["recommended_outreach"]["message"])
-        self.assertIn("فروشگاه اینترنتی", payload["recommended_outreach"]["translation_fa"])
-        self.assertEqual(payload["recommended_outreach"]["source_url"], "https://example.test/")
-        self.assertIn("confirmed_vornex_profile", generate.call_args.args[0])
+        self.assertNotIn("recommended_outreach", payload)
+        self.assertNotIn("\"outreach_draft\":", generate.call_args.args[0])
+        self.assertNotIn("confirmed_vornex_profile", generate.call_args.args[0])
         self.assertIn("site_content", generate.call_args.args[0])
         self.assertEqual(generate.call_args.kwargs["task"], "website_opportunity_analysis")
         self.audit.refresh_from_db()

@@ -408,7 +408,7 @@ function App() {
   if(!targetUrl||aiReviewBusy||busy)return
   setAiReviewBusy(true);setAuditProgress({percent:1,stage:'queued',message:'در حال آماده‌سازی بررسی سایت'});setError('')
   try{
-   const auditResponse=await apiFetch('/api/audits/crawl/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:targetUrl,max_pages:5000})})
+   const auditResponse=await apiFetch('/api/audits/crawl/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:targetUrl,max_pages:250})})
    let audit=await readApiJson(auditResponse)
    if(!auditResponse.ok)throw Error(audit?.error?.message||audit?.error||'بررسی فنی سایت آغاز نشد.')
    const auditId=audit.id
@@ -425,23 +425,30 @@ function App() {
      current_url:progress.current_url,
     })
     if(Date.now()-startedAt>15*60*1000)throw Error('بررسی بیش از ۱۵ دقیقه طول کشید؛ وضعیت گزارش را از بخش گزارش‌ها بررسی کن.')
-    await new Promise(resolve=>window.setTimeout(resolve,1200))
+    await new Promise(resolve=>window.setTimeout(resolve,1800))
     const statusResponse=await apiFetch('/api/audits/'+auditId+'/')
     audit=await readApiJson(statusResponse)
     if(!statusResponse.ok)throw Error(audit?.error?.message||audit?.error||'دریافت وضعیت بررسی ناموفق بود.')
    }
    if(audit.status!=='completed')throw Error(audit.progress?.message||'خزش سایت کامل نشد؛ گزارش در تاریخچه با وضعیت خطا ثبت شده است.')
    const pageCount=audit.result?.crawl?.pages_inspected||audit.progress?.pages_completed||0
-   setAuditProgress({percent:88,stage:'ai_analysis',message:`${pageCount} صفحه بررسی شد؛ در حال تحلیل فرصت‌های تجاری و شواهد`,pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||5000})
+   setAuditProgress({percent:88,stage:'ai_analysis',message:`${pageCount} صفحه بررسی شد؛ در حال تحلیل کیفیت سایت، تجربه کاربری و شواهد فنی`,pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||250})
    const analysisResponse=await apiFetch('/api/audits/'+auditId+'/analyze/',{method:'POST'})
-   const report=await readApiJson(analysisResponse)
-   if(!analysisResponse.ok)throw Error(apiErrorMessage(report.error, 'تحلیل هوشمند انجام نشد.'))
-   setAuditProgress({percent:96,stage:'saving',message:'تحلیل آماده شد؛ در حال ساخت پرونده و گزارش نهایی',pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||5000})
+   let report=await readApiJson(analysisResponse)
+   if(!analysisResponse.ok){
+    report={
+     executive_summary:'خزش فنی سایت با موفقیت انجام شد، اما سرویس تحلیل هوشمند در دسترس نبود. یافته‌های فنی مستند و شواهد خام در گزارش حفظ شده‌اند.',
+     opportunities:[],
+     limitations:[apiErrorMessage(report.error,'تحلیل هوشمند در این نوبت در دسترس نبود.'),'جمع‌بندی هوشمند و بررسی بصری تولید نشد؛ گزارش فنی بر اساس مشاهدات خودکار ارائه شده است.'],
+     next_step:'پس از رفع دسترسی ارائه‌دهنده هوش مصنوعی، تحلیل هوشمند همین گزارش را دوباره اجرا کن.'
+    }
+   }
+   setAuditProgress({percent:96,stage:'saving',message:'گزارش آماده شد؛ در حال ذخیره نتیجه تحلیل',pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||250})
    const lines=buildAuditMarkdown(audit,report)
    const saved=await apiFetch('/api/ai/conversations/from-audit/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({audit_id:auditId,summary:lines,model:report.model||model})})
    const chat=await readApiJson(saved)
    if(!saved.ok)throw Error(apiErrorMessage(chat.error, 'ذخیره‌سازی گفتگو موفق نشد.'))
-   setAuditProgress({percent:100,stage:'completed',message:'بررسی و تحلیل کامل شد',pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||5000})
+   setAuditProgress({percent:100,stage:'completed',message:'بررسی و تحلیل کامل شد',pages_completed:pageCount,pages_total:audit.result?.crawl?.max_pages||250})
    await new Promise(resolve=>window.setTimeout(resolve,650))
    setCurrent(chat.conversation_id);setModel(chat.model||report.model||model);setMessages(chat.messages||[]);setWorkspace('chat');refresh();setPrompt('');setQuickUrl('');notify('تحلیل ذخیره شد و به گفتگوی اختصاصی متصل شد.','success')
   }catch(e){setError(e instanceof Error?e.message:'تحلیل لینک ناموفق بود.')}

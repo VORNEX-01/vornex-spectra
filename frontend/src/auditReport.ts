@@ -11,9 +11,10 @@ const effortLabel: Record<string, string> = {
 
 export function buildAuditMarkdown(a: any, r: any) {
   const items = Array.isArray(r?.opportunities) ? r.opportunities : [];
-  const selected = items.filter((x: any) => x.priority === 'high').slice(0, 3);
-  const mainItems = selected.length ? selected : items.filter((x: any) => x.priority === 'medium').slice(0, 3);
-  const optional = items.filter((x: any) => !mainItems.includes(x)).slice(0, 3);
+  const priorityRank: Record<string, number> = { high: 0, medium: 1, low: 2 };
+  const sortedItems = [...items].sort((a: any, b: any) => (priorityRank[a.priority] ?? 3) - (priorityRank[b.priority] ?? 3));
+  const mainItems = sortedItems.slice(0, 5);
+  const optional = sortedItems.slice(5, 8);
   const pages = a?.result?.crawl?.pages_inspected ?? a?.result?.crawl?.pages?.length ?? 1;
   const out = [
     '# گزارش بررسی وب‌سایت',
@@ -30,20 +31,46 @@ export function buildAuditMarkdown(a: any, r: any) {
       `- صفحات بررسی‌شده: ${crawl.pages_inspected ?? pages}`,
       `- صفحات ناموفق: ${crawl.pages_failed ?? 0}`,
       `- پیوندهای داخلی کشف‌شده: ${crawl.internal_links_discovered ?? 0}`,
-      `- پیوندهای داخلی خراب: ${(crawl.broken_links || []).length}`, '',
+      `- پیوندهای داخلی خراب: ${(crawl.broken_links || []).length}`,
+      `- سقف صفحات این نوبت: ${crawl.max_pages ?? 'نامشخص'}`,
+      `- رسیدن به سقف خزش: ${crawl.crawl_limit_reached ? 'بله؛ بخشی از صفحات ممکن است بررسی نشده باشند' : 'خیر'}`,
+      `- URLهای واردشده به صف بررسی: ${crawl.discovered_urls_total ?? 'نامشخص'}`, '',
     );
     (crawl.pages || []).slice(0, 20).forEach((page: any) => {
       out.push(`- [${page.status === 'completed' ? 'بررسی شد' : 'ناموفق'}] ${page.title || page.url || 'صفحه بدون عنوان'} — ${page.url || ''}${page.http_status ? ` · HTTP ${page.http_status}` : ''}`);
     });
     out.push('');
   }
-  const outreach = r?.recommended_outreach;
-  if (outreach?.message) {
-    out.push('## پیام پیشنهادی لینکدین', '');
-    out.push('**نسخه آماده ارسال:**', '', outreach.message, '');
-    if (outreach.translation_fa) out.push('**ترجمه فارسی:**', '', outreach.translation_fa, '');
-    if (outreach.source_url) out.push(`**صفحه مبنا:** ${outreach.source_url}`, '');
-    if (outreach.evidence_quote) out.push(`**شاهد استفاده‌شده:** «${outreach.evidence_quote}»`, '');
+  const rawFindings = Array.isArray(a?.result?.findings) ? a.result.findings : [];
+  if (rawFindings.length) {
+    out.push('## یافته‌های فنی مستند', '');
+    rawFindings.slice(0, 40).forEach((item: any, index: number) => {
+      const evidence = item.evidence || {};
+      out.push('### ' + (index + 1) + '. ' + (item.title || 'یافته فنی') + ' · ' + (item.severity || 'نامشخص'));
+      if (evidence.source_url) out.push('- صفحه: ' + evidence.source_url);
+      out.push(item.description || 'شرح یافته ثبت نشده است.');
+      if (item.business_impact) out.push('- اثر احتمالی: ' + item.business_impact);
+      if (item.recommendation) out.push('- اقدام اصلاحی: ' + item.recommendation);
+      out.push('');
+    });
+    if (rawFindings.length > 40) out.push('- ' + (rawFindings.length - 40) + ' یافته دیگر در داده خام گزارش ذخیره شده‌اند.', '');
+  }
+  const detailedFindings = rawFindings.filter((item: any) => item?.evidence?.details);
+  if (detailedFindings.length) {
+    out.push('## شواهد دقیق یافته‌ها', '');
+    detailedFindings.forEach((item: any) => {
+      const details = item.evidence?.details || {};
+      out.push('### ' + (item.title || 'یافته فنی'));
+      if (item.evidence?.source_url) out.push('- صفحه: ' + item.evidence.source_url);
+      if (details.total_affected !== undefined) out.push('- تعداد موارد: ' + details.total_affected);
+      if (details.viewport_width) out.push('- عرض نمای موبایل: ' + details.viewport_width + 'px');
+      (details.affected_elements || []).slice(0, 20).forEach((element: any, index: number) => {
+        const label = element.text || element.aria_label || element.title || element.tag || 'عنصر بدون نام';
+        const size = element.width !== undefined ? ' · ' + element.width + '×' + element.height + 'px' : '';
+        out.push('  - ' + (index + 1) + '. ' + label + size + (element.href ? ' · ' + element.href : '') + (element.selector ? ' · ' + element.selector : ''));
+      });
+      out.push('');
+    });
   }
   const snapshot = Array.isArray(r?.company_snapshot) ? r.company_snapshot.slice(0, 8) : [];
   if (snapshot.length) {
@@ -69,8 +96,6 @@ export function buildAuditMarkdown(a: any, r: any) {
       `**اقدام پیشنهادی:** ${x.recommended_action || 'برای تعیین اقدام دقیق، این مورد باید بازبینی شود.'}`,
       x.priority_reason ? `**دلیل اولویت:** ${x.priority_reason}` : '',
       x.confidence_reason ? `**مبنای اطمینان:** ${x.confidence_reason}` : '',
-      x.outreach_angle ? `**زاویه پیشنهادی برای شروع گفت‌وگو:** ${x.outreach_angle}` : '',
-      x.service_fit ? `**تناسب با خدمت:** ${x.service_fit}` : '',
       '',
     );
   });
