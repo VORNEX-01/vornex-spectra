@@ -35,3 +35,13 @@ html,body,#root{background:#080b0f;color:#e7edf2}body{background:#080b0f}
 
 .message.user .message-content{margin-left:auto;margin-right:0}
 @media(max-width:760px){.history-menu{opacity:1}}
+
+.sidebar{position:relative;resize:none!important;border-left:0!important;overflow-y:auto;overflow-x:visible}
+.sidebar-resize-handle{position:absolute;left:-4px;top:0;bottom:0;width:9px;z-index:60;cursor:col-resize;touch-action:none}
+.sidebar-resize-handle:hover,.sidebar-resize-handle:active{background:linear-gradient(90deg,transparent,#8ba3bb22,transparent)}
+.history-menu-pop{position:fixed!important;z-index:999999;min-width:160px;max-width:min(220px,calc(100vw - 16px))}
+.composer{border:0!important;box-shadow:none!important}
+.composer:focus-within{border:0!important;box-shadow:none!important}
+.composer textarea{resize:none!important;outline:none!important;border:0!important;box-shadow:none!important}
+@media(max-width:800px){.sidebar-resize-handle{display:none}.sidebar{width:min(290px,86vw)!important;flex-basis:min(290px,86vw)!important}}
+.history-menu-pop{top:auto!important;right:auto!important;bottom:auto!important;left:auto!important}
