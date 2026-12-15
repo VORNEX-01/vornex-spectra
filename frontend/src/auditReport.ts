@@ -22,9 +22,40 @@ export function buildAuditMarkdown(a: any, r: any) {
     '## نظر SPECTRA',
     r?.executive_summary || 'برای این سایت هنوز جمع‌بندی قابل اتکایی ثبت نشده است.',
     '',
-    '## مواردی که ارزش رسیدگی دارند',
-    '',
   ];
+  const crawl = a?.result?.crawl;
+  if (crawl) {
+    out.push(
+      '## دامنه و پوشش بررسی', '',
+      `- صفحات بررسی‌شده: ${crawl.pages_inspected ?? pages}`,
+      `- صفحات ناموفق: ${crawl.pages_failed ?? 0}`,
+      `- پیوندهای داخلی کشف‌شده: ${crawl.internal_links_discovered ?? 0}`,
+      `- پیوندهای داخلی خراب: ${(crawl.broken_links || []).length}`, '',
+    );
+    (crawl.pages || []).slice(0, 20).forEach((page: any) => {
+      out.push(`- [${page.status === 'completed' ? 'بررسی شد' : 'ناموفق'}] ${page.title || page.url || 'صفحه بدون عنوان'} — ${page.url || ''}${page.http_status ? ` · HTTP ${page.http_status}` : ''}`);
+    });
+    out.push('');
+  }
+  const outreach = r?.recommended_outreach;
+  if (outreach?.message) {
+    out.push('## پیام پیشنهادی لینکدین', '');
+    out.push('**نسخه آماده ارسال:**', '', outreach.message, '');
+    if (outreach.translation_fa) out.push('**ترجمه فارسی:**', '', outreach.translation_fa, '');
+    if (outreach.source_url) out.push(`**صفحه مبنا:** ${outreach.source_url}`, '');
+    if (outreach.evidence_quote) out.push(`**شاهد استفاده‌شده:** «${outreach.evidence_quote}»`, '');
+  }
+  const snapshot = Array.isArray(r?.company_snapshot) ? r.company_snapshot.slice(0, 8) : [];
+  if (snapshot.length) {
+    out.push('## شناخت شرکت از محتوای عمومی سایت', '');
+    snapshot.forEach((item: any) => out.push(
+      `- **${item.field || 'اطلاعات شرکت'}:** ${item.claim || ''}`,
+      item.supporting_quote ? `  - شاهد متنی: «${item.supporting_quote}»` : '',
+      item.source_url ? `  - منبع: ${item.source_url}` : '',
+    ));
+    out.push('');
+  }
+  out.push('## مواردی که ارزش رسیدگی دارند', '');
   if (!mainItems.length) out.push('در داده‌های فعلی مشکل با اولویت بالا یا متوسط ثبت نشده است.', '');
   mainItems.forEach((x: any, i: number) => {
     out.push(
@@ -36,6 +67,10 @@ export function buildAuditMarkdown(a: any, r: any) {
       `**اثر تجاری:** ${x.business_implication || 'اثر تجاری این مورد هنوز مشخص نشده است.'}`,
       '',
       `**اقدام پیشنهادی:** ${x.recommended_action || 'برای تعیین اقدام دقیق، این مورد باید بازبینی شود.'}`,
+      x.priority_reason ? `**دلیل اولویت:** ${x.priority_reason}` : '',
+      x.confidence_reason ? `**مبنای اطمینان:** ${x.confidence_reason}` : '',
+      x.outreach_angle ? `**زاویه پیشنهادی برای شروع گفت‌وگو:** ${x.outreach_angle}` : '',
+      x.service_fit ? `**تناسب با خدمت:** ${x.service_fit}` : '',
       '',
     );
   });
@@ -82,6 +117,11 @@ export function buildAuditMarkdown(a: any, r: any) {
     });
   } else if (r?.visual_review_status === "completed") {
     out.push("در تصاویر بررسی‌شده، مشکل بصری مشخصی با اطمینان کافی ثبت نشد.", "");
+  }
+  if (Array.isArray(r?.limitations) && r.limitations.length) {
+    out.push('## محدودیت‌های این بررسی', '');
+    r.limitations.slice(0, 8).forEach((item: string) => out.push('- ' + item));
+    out.push('');
   }
   return out.join('\n');
 }

@@ -451,3 +451,14 @@ This addendum supersedes older implementation-status and priority statements abo
 ## Production database guard update (2026-12-13)
 
 Non-debug settings now fail closed unless PostgreSQL is selected and its database name, user, password, and host are explicitly configured. Unknown DB_ENGINE values are rejected. This prevents a production deployment from silently starting on local SQLite. See docs/DEPLOYMENT_READINESS.md for the deployment-specific release gates. Public deployment remains blocked until hosting, domain, TLS/reverse-proxy, storage, and backup decisions are made.
+
+
+## 15. Lead-generation crawl and live progress addendum (2026-12-15)
+
+- Website crawl ceiling increased to 20 same-host public pages, with sitemap and internal-link discovery and commercial-page prioritization.
+- Crawl execution is asynchronous; progress is persisted in the `WebsiteAudit.progress` JSON field and returned by the audit detail API for live UI polling.
+- The analysis context includes up to 20 page summaries and crawl-coverage metadata. The final report exposes actual inspected pages, failed pages, discovered links, company claims with source quotes, prioritized opportunities, service fit, and outreach angles.
+- A confirmed owner profile is passed into the AI analysis. An optional LinkedIn message and Persian translation are returned only when the exact supporting quote and inspected source URL validate against the captured page content.
+- Verification in this addendum: 41 website-audit tests passed, 5 AI-analysis tests passed, Django system checks and migration drift check passed, and frontend production build/typecheck passed. The complete `core` test suite was run separately and its final outcome is recorded in the release notes after completion.
+
+Scope remains bounded and passive: 20 pages maximum per run, public same-host content, robots.txt respected, no login/form submission, and homepage-only visual screenshots. Manual validation remains required before outreach.

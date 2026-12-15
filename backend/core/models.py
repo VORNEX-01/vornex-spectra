@@ -72,6 +72,7 @@ class WebsiteAudit(models.Model):
     submitted_url = models.URLField(max_length=1000)
     final_url = models.URLField(max_length=1000, blank=True)
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.RUNNING, db_index=True)
+    progress = models.JSONField(default=dict, blank=True)
     http_status = models.PositiveSmallIntegerField(null=True, blank=True)
     page_title = models.CharField(max_length=300, blank=True)
     screenshot = models.FileField(upload_to="website_audits/", blank=True)

@@ -1,6 +1,7 @@
 import json
 import logging
 import threading
+from django.db import close_old_connections
 from decimal import Decimal
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -33,6 +34,7 @@ def _audit_json(audit, include_result=False):
         "id": str(audit.id), "prospect_id": str(audit.prospect_id) if audit.prospect_id else None,
         "submitted_url": audit.submitted_url, "final_url": audit.final_url,
         "status": audit.status, "http_status": audit.http_status,
+        "progress": audit.progress or {},
         "page_title": audit.page_title, "error_code": audit.error_code,
         "screenshot_available": bool(audit.screenshot),
         "mobile_screenshot_available": bool(audit.mobile_screenshot),
@@ -152,96 +154,125 @@ def website_audits(request):
         _BROWSER_AUDIT_SLOTS.release()
 
 
-@require_http_methods(["POST"])
-def website_audit_crawl(request):
-    if not settings.DEBUG and not request.user.is_authenticated:
-        return _error("authentication_required", 401)
+def _run_website_audit(audit_id, target_url, max_pages, prospect_id=None):
+    close_old_connections()
     try:
-        payload = json.loads(request.body or b"{}")
-    except (ValueError, UnicodeDecodeError):
-        return _error("invalid_json")
-    if not isinstance(payload, dict):
-        return _error("invalid_json")
-    try:
-        target = validate_target_url(payload.get("url"))
-        max_pages = int(payload.get("max_pages", 8))
-        if not 2 <= max_pages <= 12:
-            raise WebsiteAuditError("invalid_page_limit", "Page limit must be between 2 and 12.")
-    except (WebsiteAuditError, TypeError, ValueError) as exc:
-        if isinstance(exc, WebsiteAuditError):
-            return _error({"code": exc.code, "message": exc.message}, exc.status)
-        return _error({"code": "invalid_page_limit", "message": "Page limit must be an integer between 2 and 12."})
+        audit = WebsiteAudit.objects.get(id=audit_id)
+        prospect = Prospect.objects.filter(id=prospect_id, owner=audit.owner).first() if prospect_id else None
 
-    prospect = None
-    prospect_id = payload.get("prospect_id")
-    if prospect_id:
-        prospect = Prospect.objects.filter(id=prospect_id, **_owner_filter(request)).first()
-        if not prospect:
-            return _error("prospect_not_found", 404)
+        def persist_progress(payload):
+            WebsiteAudit.objects.filter(id=audit_id, status=WebsiteAudit.Status.RUNNING).update(progress=payload)
 
-    if not _BROWSER_AUDIT_SLOTS.acquire(blocking=False):
-        response = _error("audit_busy", 429)
-        response["Retry-After"] = "15"
-        return response
-
-    audit = WebsiteAudit.objects.create(
-        owner=request.user if request.user.is_authenticated else None,
-        prospect=prospect, submitted_url=target["url"],
-        status=WebsiteAudit.Status.RUNNING, started_at=timezone.now(),
-    )
-    try:
-        inspection = inspect_website_crawl(target["url"], max_pages=max_pages)
-        result = inspection["result"]
-        audit.final_url = result.get("final_url") or target["url"]
-        audit.http_status = result.get("http_status")
-        audit.page_title = (result.get("title") or "")[:300]
-        audit.result = result
-        audit.status = WebsiteAudit.Status.COMPLETED
-        audit.completed_at = timezone.now()
-        audit.screenshot.save(f"{audit.id}.jpg", ContentFile(inspection["screenshot"]), save=False)
+        persist_progress({"stage":"starting","message":"آماده‌سازی بررسی سایت","percent":2,"pages_completed":0,"pages_total":max_pages})
+        inspection=inspect_website_crawl(target_url,max_pages=max_pages,progress_callback=persist_progress)
+        result=inspection["result"]
+        audit.final_url=result.get("final_url") or target_url
+        audit.http_status=result.get("http_status")
+        audit.page_title=(result.get("title") or "")[:300]
+        audit.result=result
+        audit.status=WebsiteAudit.Status.COMPLETED
+        audit.completed_at=timezone.now()
+        audit.progress={"stage":"crawl_completed","message":"بررسی فنی صفحات تکمیل شد","percent":86,
+                        "pages_completed":result.get("crawl",{}).get("pages_inspected",0),"pages_total":max_pages}
+        audit.screenshot.save(f"{audit.id}.jpg",ContentFile(inspection["screenshot"]),save=False)
         if inspection.get("mobile_screenshot"):
-            audit.mobile_screenshot.save(
-                f"{audit.id}-mobile.jpg", ContentFile(inspection["mobile_screenshot"]), save=False
-            )
+            audit.mobile_screenshot.save(f"{audit.id}-mobile.jpg",ContentFile(inspection["mobile_screenshot"]),save=False)
         with transaction.atomic():
             audit.save()
             if prospect:
-                evidence = ProspectEvidence.objects.create(
-                    prospect=prospect, kind=ProspectEvidence.Kind.WEBSITE,
-                    source_url=result.get("final_url") or target["url"],
-                    title=f"Website crawl: {result.get('title') or target['url']}",
-                    content=json.dumps(result.get("crawl", {}), ensure_ascii=False),
+                evidence=ProspectEvidence.objects.create(
+                    prospect=prospect,kind=ProspectEvidence.Kind.WEBSITE,
+                    source_url=result.get("final_url") or target_url,
+                    title=f"Website crawl: {result.get('title') or target_url}",
+                    content=json.dumps(result,ensure_ascii=False),
                     observed_at=timezone.datetime.fromisoformat(result["observed_at"]),
-                    confidence=Decimal("0.980"), verified=False,
-                    metadata={"audit_id": str(audit.id), "capture_type": "playwright_same_host_crawl"},
+                    confidence=Decimal("0.980"),verified=False,
+                    metadata={"audit_id":str(audit.id),"capture_type":"playwright_same_host_crawl"},
                 )
-                for finding in result.get("findings", []):
+                for finding in result.get("findings",[]):
                     ProspectFinding.objects.create(
-                        prospect=prospect, evidence=evidence,
-                        category=finding["category"][:60], severity=finding["severity"],
-                        state=ProspectFinding.State.OBSERVED,
-                        title=finding["title"][:240], description=finding["description"],
-                        business_impact=finding["business_impact"],
-                        recommendation=finding["recommendation"],
+                        prospect=prospect,evidence=evidence,category=finding["category"][:60],
+                        severity=finding["severity"],state=ProspectFinding.State.OBSERVED,
+                        title=finding["title"][:240],description=finding["description"],
+                        business_impact=finding["business_impact"],recommendation=finding["recommendation"],
                         confidence=Decimal(str(finding["confidence"])),
                     )
-        return JsonResponse(_audit_json(audit, include_result=True), status=201)
+        WebsiteAudit.objects.filter(id=audit_id).update(progress=audit.progress)
     except WebsiteAuditError as exc:
-        logger.exception("Website crawl failed for audit %s (%s)", audit.id, exc.code)
-        audit.status = WebsiteAudit.Status.FAILED
-        audit.error_code = exc.code
-        audit.completed_at = timezone.now()
-        audit.save(update_fields=["status", "error_code", "completed_at", "updated_at"])
-        return _error({"code": exc.code, "message": exc.message}, exc.status)
+        logger.exception("Website crawl failed for audit %s (%s)",audit_id,exc.code)
+        WebsiteAudit.objects.filter(id=audit_id).update(
+            status=WebsiteAudit.Status.FAILED,error_code=exc.code,completed_at=timezone.now(),
+            progress={"stage":"failed","message":exc.message,"percent":100,"error_code":exc.code},
+        )
     except Exception:
-        audit.status = WebsiteAudit.Status.FAILED
-        logger.exception("Website crawl failed for audit %s", audit.id)
-        audit.error_code = "crawl_failed"
-        audit.completed_at = timezone.now()
-        audit.save(update_fields=["status", "error_code", "completed_at", "updated_at"])
-        return _error({"code": "crawl_failed", "message": "Website crawl could not be completed."}, 502)
+        logger.exception("Website crawl failed for audit %s",audit_id)
+        WebsiteAudit.objects.filter(id=audit_id).update(
+            status=WebsiteAudit.Status.FAILED,error_code="crawl_failed",completed_at=timezone.now(),
+            progress={"stage":"failed","message":"بررسی سایت با خطای داخلی متوقف شد","percent":100},
+        )
     finally:
         _BROWSER_AUDIT_SLOTS.release()
+        close_old_connections()
+
+
+def _start_audit_worker(audit_id,target_url,max_pages,prospect_id=None):
+    threading.Thread(
+        target=_run_website_audit,
+        args=(audit_id,target_url,max_pages,prospect_id),
+        name=f"spectra-audit-{audit_id}",daemon=True,
+    ).start()
+
+
+@require_http_methods(["POST"])
+def website_audit_crawl(request):
+    if not settings.DEBUG and not request.user.is_authenticated:
+        return _error("authentication_required",401)
+    try:
+        payload=json.loads(request.body or b"{}")
+    except (ValueError,UnicodeDecodeError):
+        return _error("invalid_json")
+    if not isinstance(payload,dict):
+        return _error("invalid_json")
+    try:
+        target=validate_target_url(payload.get("url"))
+        max_pages=int(payload.get("max_pages",20))
+        if not 2<=max_pages<=20:
+            raise WebsiteAuditError("invalid_page_limit","Page limit must be between 2 and 20.")
+    except (WebsiteAuditError,TypeError,ValueError) as exc:
+        if isinstance(exc,WebsiteAuditError):
+            return _error({"code":exc.code,"message":exc.message},exc.status)
+        return _error({"code":"invalid_page_limit","message":"Page limit must be an integer between 2 and 20."})
+
+    prospect=None
+    prospect_id=payload.get("prospect_id")
+    if prospect_id:
+        prospect=Prospect.objects.filter(id=prospect_id,**_owner_filter(request)).first()
+        if not prospect:
+            return _error("prospect_not_found",404)
+    if not _BROWSER_AUDIT_SLOTS.acquire(blocking=False):
+        response=_error("audit_busy",429)
+        response["Retry-After"]="15"
+        return response
+
+    audit=WebsiteAudit.objects.create(
+        owner=request.user if request.user.is_authenticated else None,
+        prospect=prospect,submitted_url=target["url"],status=WebsiteAudit.Status.RUNNING,
+        started_at=timezone.now(),
+        progress={"stage":"queued","message":"در صف آماده‌سازی بررسی","percent":1,
+                  "pages_completed":0,"pages_total":max_pages},
+    )
+    try:
+        _start_audit_worker(str(audit.id),target["url"],max_pages,str(prospect.id) if prospect else None)
+    except Exception:
+        _BROWSER_AUDIT_SLOTS.release()
+        audit.status=WebsiteAudit.Status.FAILED
+        audit.error_code="worker_start_failed"
+        audit.completed_at=timezone.now()
+        audit.progress={"stage":"failed","message":"اجرای پردازش بررسی سایت آغاز نشد","percent":100}
+        audit.save(update_fields=["status","error_code","completed_at","progress","updated_at"])
+        logger.exception("Could not start website audit worker %s",audit.id)
+        return _error({"code":"worker_start_failed","message":"اجرای بررسی سایت آغاز نشد."},503)
+    return JsonResponse(_audit_json(audit),status=202)
 
 
 @require_http_methods(["GET", "DELETE"])

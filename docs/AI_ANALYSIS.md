@@ -3,7 +3,7 @@
 ## Main owner workflow
 
 The primary entry point is the private assistant. The owner can:
-- Paste a public website URL. SPECTRA offers a one-click bounded crawl (up to 8 same-host pages), applies robots.txt/sitemap rules, performs passive browser inspection, and requests an AI interpretation of the resulting evidence.
+- Paste a public website URL. SPECTRA offers a one-click bounded crawl (up to 20 same-host pages), applies robots.txt/sitemap rules, performs passive browser inspection, and requests an AI interpretation of the resulting evidence.
 - Attach screenshots/images, PDFs, DOCX, XLSX, text, CSV, JSON, or logs to a normal assistant conversation. Images/PDFs are passed as multimodal inputs when supported by the configured provider; other supported documents are extracted to text.
 - Ask follow-up questions in the same conversation. Conversation context, selected model, and supported same-conversation attachments remain scoped to that conversation.
 
@@ -38,7 +38,7 @@ Confidence is the model's estimate, not a calibrated probability. Priority is a 
 
 ## Current limitations
 
-- The direct assistant URL action crawls at most 8 same-host pages; it is not an exhaustive crawler.
+- The direct assistant URL action crawls at most 20 same-host pages; it is not an exhaustive crawler.
 - The AI interpretation depends on the quality and coverage of deterministic browser signals. It cannot infer missing facts.
 - Website visual QA is now multimodal: Playwright stores homepage desktop and mobile viewport screenshots, and the Gemini analysis request receives both as image attachments. A live provider acceptance run returned a mobile layout observation. This is a bounded visual review, not full-site screenshot coverage or a formal accessibility conformance audit.
 - Only smoke-tested Gemini models are available. Other model vendors are not connected.
@@ -46,7 +46,7 @@ Confidence is the model's estimate, not a calibrated probability. Priority is a 
 
 ## Evidence context and decision quality
 
-The bounded crawler now supplies a small visible-content sample for each eligible page: title, visible headings, main/article paragraphs and list items, calls to action, and navigation labels. At most eight pages and 24,000 total characters are passed as site-content context to the AI analysis. This is intentionally not a complete DOM dump or a full content crawl.
+The bounded crawler now supplies a small visible-content sample for each eligible page: title, visible headings, main/article paragraphs and list items, calls to action, and navigation labels. At most twenty pages and 24,000 total characters are passed as site-content context to the AI analysis. This is intentionally not a complete DOM dump or a full content crawl.
 
 Company-context claims must include an exact supplied source URL and a verbatim quote found in the captured excerpt. The server validates the quote before returning the claim. A technically observed issue is not evidence of budget, revenue, purchase intent, decision authority, or willingness to hire.
 
@@ -106,3 +106,15 @@ Live acceptance on 2026-12-13: the 8-page crawl stored both homepage screenshots
 - The report must distinguish observed screenshot evidence from subjective design suggestions.
 - Do not claim full-site visual inspection, complete usability testing, WCAG conformance, Lighthouse coverage, or security penetration testing.
 - Image compression reduces payload size; provider/network latency still requires separate live measurement.
+
+
+## Lead-generation analysis and live crawl progress (2026-12-15)
+
+- The public same-host crawl budget is now capped at 20 pages per request. The homepage is inspected first; discovered public pages are prioritized for commercial relevance (contact, services, pricing, about, products/solutions, portfolio/case studies, team, FAQ, and blog/news). Sitemap candidates and internal navigation links remain subject to URL validation, same-host restrictions, and robots.txt.
+- Crawls run as background jobs. The API returns an audit ID immediately; stage, percentage, completed-page count, target page budget, and current URL are persisted in the audit record and exposed through the audit detail endpoint. The UI polls that shared record and displays the current stage and progress bar.
+- AI context now includes up to 20 page summaries, 24,000 characters of visible page content, up to 35 observed findings, and crawl coverage metadata. The analysis must distinguish the number of pages actually inspected from the 20-page ceiling.
+- A confirmed owner profile is included as context for service-fit assessment. Only confirmed services, preferred work, target markets, positioning, communication style, and do-not-claim rules may influence outreach recommendations.
+- When a confirmed profile and sufficiently specific evidence exist, the model may return one LinkedIn outreach draft in the profile's outreach language plus a Persian translation. The API accepts the draft only when its cited URL belongs to an inspected page and its evidence quote is present in that page's extracted content. No profile or insufficient evidence means no draft.
+- The report now includes page coverage, company facts with source quotes, opportunity priority/confidence rationale, service fit, evidence-based outreach angle, and the optional validated outreach draft.
+
+These changes improve prospect qualification and personalized outreach; they do not make the crawler exhaustive. It still respects robots.txt, inspects public same-host pages only, does not submit forms or log in, and captures visual screenshots of the homepage rather than every page. The output is a prospecting aid, not proof of customer demand or a substitute for manual verification before sending a cold message.

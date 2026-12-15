@@ -884,29 +884,68 @@ def _discover_sitemap_urls(root_target, policy, max_documents=3, max_urls=2000):
     return {"documents": documents, "candidates": candidates, "errors": errors}
 
 
-def inspect_website_crawl(raw_url, max_pages=8, timeout_ms=20000):
+def _crawl_page_priority(raw_url):
+    # Prefer commercially useful public pages when the crawl budget is limited.
+    path = (urlsplit(raw_url).path or "/").lower().rstrip("/") or "/"
+    priorities = (
+        (("/contact", "/contact-us", "/get-in-touch"), 0),
+        (("/services", "/service", "/what-we-do"), 1),
+        (("/pricing", "/plans", "/packages"), 2),
+        (("/about", "/about-us", "/company"), 3),
+        (("/products", "/product", "/solutions"), 4),
+        (("/portfolio", "/projects", "/case-studies", "/work"), 5),
+        (("/team", "/leadership"), 6),
+        (("/faq", "/frequently-asked"), 7),
+        (("/blog", "/news", "/insights"), 8),
+    )
+    for fragments, score in priorities:
+        if any(path == fragment or path.startswith(fragment + "/") for fragment in fragments):
+            return score
+    return 20
+
+
+def inspect_website_crawl(raw_url, max_pages=20, timeout_ms=20000, progress_callback=None):
     from collections import deque
 
     try:
         max_pages = int(max_pages)
     except (TypeError, ValueError):
         raise WebsiteAuditError("invalid_page_limit", "Page limit must be an integer.")
-    if not 2 <= max_pages <= 12:
-        raise WebsiteAuditError("invalid_page_limit", "Page limit must be between 2 and 12.")
+    if not 2 <= max_pages <= 20:
+        raise WebsiteAuditError("invalid_page_limit", "Page limit must be between 2 and 20.")
+
+    pages = []
+    def emit_progress(stage, message, percent, current_url=None):
+        if not progress_callback:
+            return
+        payload = {
+            "stage": stage, "message": message,
+            "percent": max(0, min(84, int(percent))),
+            "pages_completed": sum(1 for item in pages if item.get("status") == "completed"),
+            "pages_total": max_pages,
+        }
+        if current_url:
+            payload["current_url"] = current_url[:500]
+        try:
+            progress_callback(payload)
+        except Exception:
+            logger.exception("Could not persist website crawl progress.")
 
     root_target = validate_target_url(raw_url)
     root_host = root_target["host"]
+    emit_progress("preparing", "اعتبارسنجی دامنه و آماده‌سازی مرورگر", 3, root_target["url"])
     robots = _load_robots_policy(root_target)
+    emit_progress("robots", "بررسی robots.txt و محدوده مجاز خزش", 7, root_target["url"])
     root_url = root_target["url"]
     if not _robots_allows(robots, root_url):
         raise WebsiteAuditError("robots_disallowed", "The target page is disallowed by its robots.txt policy.", 403)
 
     sitemap = _discover_sitemap_urls(root_target, robots, max_documents=3, max_urls=2000)
+    emit_progress("discovery", "کشف صفحات از sitemap و پیوندهای داخلی", 11, root_url)
     queue = deque([root_url])
     queued = {root_url}
     queued_from = {root_url: root_url}
     visited = set()
-    pages = []
     broken_links = []
     page_findings = []
     page_summaries = []
@@ -920,8 +959,9 @@ def inspect_website_crawl(raw_url, max_pages=8, timeout_ms=20000):
     sitemap_urls_seen = 0
 
     # Sitemap URLs are considered after the root page; every URL is independently validated.
-    for item in sitemap["candidates"]:
-        if len(queued) >= 40:
+    sitemap_candidates = sorted(sitemap["candidates"], key=lambda item: (_crawl_page_priority(item["url"]), item["url"]))
+    for item in sitemap_candidates:
+        if len(queued) >= 100:
             break
         try:
             candidate = validate_target_url(item["url"])
@@ -939,12 +979,16 @@ def inspect_website_crawl(raw_url, max_pages=8, timeout_ms=20000):
             queued_from[normalized] = item["from_sitemap"]
             if len(queue) < max_pages:
                 queue.append(normalized)
+    queue = deque(sorted(queue, key=lambda item: (_crawl_page_priority(item), item)))
+    emit_progress("crawling", "شروع بررسی صفحات عمومی سایت", 14, root_url)
 
     while queue and len(visited) < max_pages:
         current_url = queue.popleft()
         if current_url in visited:
             continue
         visited.add(current_url)
+        page_number = sum(1 for item in pages if item.get("status") == "completed") + 1
+        emit_progress("crawling", f"در حال بررسی صفحه {page_number} از حداکثر {max_pages}", 14 + (64 * (page_number - 1) // max_pages), current_url)
         try:
             target = validate_target_url(current_url)
             if target["host"] != root_host or target["scheme"] != root_target["scheme"]:
@@ -983,6 +1027,8 @@ def inspect_website_crawl(raw_url, max_pages=8, timeout_ms=20000):
                 item = dict(finding)
                 item["evidence"]["source_url"] = result.get("final_url") or target["url"]
                 page_findings.append(item)
+            completed_count = sum(1 for item in pages if item.get("status") == "completed")
+            emit_progress("crawling", f"بررسی {completed_count} صفحه تکمیل شد", 14 + (64 * completed_count // max_pages), target["url"])
             if status is not None and status >= 400:
                 broken_links.append({
                     "url": target["url"], "http_status": status,
@@ -1010,6 +1056,7 @@ def inspect_website_crawl(raw_url, max_pages=8, timeout_ms=20000):
                     queued_from[normalized] = target["url"]
                     if len(visited) + len(queue) < max_pages:
                         queue.append(normalized)
+            queue = deque(sorted(queue, key=lambda item: (_crawl_page_priority(item), item)))
         except WebsiteAuditError as exc:
             logger.exception("Website page inspection failed (%s)", exc.code)
             pages.append({
@@ -1021,6 +1068,7 @@ def inspect_website_crawl(raw_url, max_pages=8, timeout_ms=20000):
     if root_screenshot is None:
         raise WebsiteAuditError("crawl_failed", "The root page could not be inspected.", 502)
 
+    emit_progress("consolidating", "تجمیع شواهد، خطاها و یافته‌های صفحات", 82, root_url)
     observed_at = timezone.now().isoformat()
     unique_findings = []
     seen_findings = set()

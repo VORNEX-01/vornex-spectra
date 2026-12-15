@@ -10,7 +10,7 @@ from core.models import Prospect, ProspectEvidence, ProspectFinding, WebsiteAudi
 from core.website_audit import (
     WebsiteAuditError, build_findings, inspect_website_crawl, validate_target_url,
     _load_robots_policy, _robots_allows, _parse_sitemap_document, _discover_sitemap_urls, _parse_robots_rules,
-    inspect_keyboard_focus,
+    inspect_keyboard_focus, _crawl_page_priority,
 )
 
 
@@ -135,7 +135,8 @@ class WebsiteCrawlTests(TestCase):
             page(about, [root], title="About"),
             page(broken, [], status=404, title="Missing"),
         ]
-        result = inspect_website_crawl(root, max_pages=5)["result"]
+        progress = []
+        result = inspect_website_crawl(root, max_pages=5, progress_callback=progress.append)["result"]
         self.assertEqual(result["crawl"]["pages_inspected"], 3)
         self.assertEqual(result["crawl"]["internal_links_discovered"], 3)
         self.assertEqual(len(result["crawl"]["broken_links"]), 1)
@@ -143,9 +144,17 @@ class WebsiteCrawlTests(TestCase):
         self.assertEqual(result["crawl"]["broken_links"][0]["source_page"], root)
         self.assertEqual(inspect.call_count, 3)
         self.assertTrue(all("example.org" not in call.args[0] for call in inspect.call_args_list))
+        stages = {item["stage"] for item in progress}
+        self.assertTrue({"preparing", "robots", "discovery", "crawling", "consolidating"}.issubset(stages))
+        self.assertEqual(progress[-1]["percent"], 82)
+        self.assertEqual(progress[-1]["pages_completed"], 3)
+
+    def test_crawl_prioritizes_commercial_pages(self):
+        self.assertLess(_crawl_page_priority("https://example.com/contact"), _crawl_page_priority("https://example.com/blog"))
+        self.assertLess(_crawl_page_priority("https://example.com/services/web-design"), _crawl_page_priority("https://example.com/random"))
 
     def test_crawl_rejects_unbounded_or_too_small_page_limits(self):
-        for limit in (1, 13, "many"):
+        for limit in (1, 21, "many"):
             with self.subTest(limit=limit), self.assertRaises(WebsiteAuditError):
                 inspect_website_crawl("https://93.184.216.34/", max_pages=limit)
 
@@ -212,8 +221,14 @@ class WebsiteAuditAPITests(TestCase):
         self.assertFalse(WebsiteAudit.objects.filter(id=audit.id).exists())
         self.assertFalse(os.path.exists(screenshot_path))
 
+    @patch(
+        "core.website_views._start_audit_worker",
+        side_effect=lambda audit_id, url, max_pages, prospect_id=None: __import__(
+            "core.website_views", fromlist=["_run_website_audit"]
+        )._run_website_audit(audit_id, url, max_pages, prospect_id),
+    )
     @patch("core.website_views.inspect_website_crawl")
-    def test_crawl_api_persists_aggregate_and_evidence(self, inspect):
+    def test_crawl_api_persists_aggregate_and_evidence(self, inspect, start_worker):
         observed = datetime(2026, 12, 13, tzinfo=dt_timezone.utc).isoformat()
         inspect.return_value = {
             "result": {
@@ -228,8 +243,10 @@ class WebsiteAuditAPITests(TestCase):
         response = self.client.post("/api/audits/crawl/", data=json.dumps({
             "url": "https://93.184.216.34/", "prospect_id": str(self.prospect.id), "max_pages": 4,
         }), content_type="application/json")
-        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.status_code, 202, response.content)
         audit = WebsiteAudit.objects.get()
+        self.assertEqual(audit.status, WebsiteAudit.Status.COMPLETED)
+        self.assertEqual(audit.progress["percent"], 86)
         self.assertEqual(audit.result["crawl"]["pages_inspected"], 2)
         self.assertEqual(self.prospect.evidence.count(), 1)
         self.assertEqual(self.prospect.evidence.first().metadata["capture_type"], "playwright_same_host_crawl")
