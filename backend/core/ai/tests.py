@@ -31,6 +31,13 @@ class AIRouterTests(SimpleTestCase):
         primary=FakeProvider(error=ProviderAuthenticationError()); backup=FakeProvider(AIResponse("no","backup","model"))
         with self.assertRaises(ProviderAuthenticationError): AIRouter({"primary":primary,"backup":backup},"primary",["backup"]).generate(AIRequest("hello"))
 
+    def test_model_provider_routing_does_not_depend_on_catalogue_availability(self):
+        gemini = FakeProvider(configured=True)
+        openai = FakeProvider(configured=True)
+        router = AIRouter({"gemini": gemini, "openai": openai}, "gemini", [])
+        self.assertEqual(router.provider_name_for_model("gpt-6-luna"), "openai")
+        self.assertEqual(router.provider_name_for_model("gemini-3.8-flash"), "gemini")
+
 class AttachmentTests(SimpleTestCase):
     def test_text_upload_is_extracted(self):
         item=prepare_upload(SimpleUploadedFile("notes.txt",b"hello",content_type="text/plain"))
@@ -86,33 +93,26 @@ class AIModelCatalogTests(TestCase):
 
 
 class GeminiVerifiedModelCatalogTests(SimpleTestCase):
-    def setUp(self):
-        cache.delete("spectra:disabled-model:gemini-3.8-flash")
-        cache.delete("spectra:disabled-model:gemini-3.5-flash-lite")
-
-    def tearDown(self):
-        cache.delete("spectra:disabled-model:gemini-3.8-flash")
-        cache.delete("spectra:disabled-model:gemini-3.5-flash-lite")
+    @patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"})
+    @patch("core.ai.providers.gemini.genai.Client")
+    def test_catalogue_uses_live_api_and_includes_all_chat_models(self, client):
+        from core.ai.providers.gemini import GeminiProvider
+        client.return_value.models.list.return_value = [
+            SimpleNamespace(name="models/gemini-3.8-flash", supported_generation_methods=["generateContent"]),
+            SimpleNamespace(name="models/gemini-3.1-pro-preview", supported_generation_methods=["generateContent"]),
+            SimpleNamespace(name="models/gemini-3.8-live", supported_generation_methods=["generateContent"]),
+            SimpleNamespace(name="models/gemini-embedding-001", supported_generation_methods=["embedContent"]),
+        ]
+        ids = [item["id"] for item in GeminiProvider().list_models()]
+        self.assertEqual(ids, ["gemini-3.1-pro-preview", "gemini-3.8-flash"])
+        client.return_value.models.list.assert_called_once()
 
     @patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"})
     @patch("core.ai.providers.gemini.genai.Client")
-    def test_only_previously_smoke_tested_allowlisted_models_are_exposed(self, client):
-        client.return_value.models.list.side_effect = AssertionError("catalog endpoint must not be called")
+    def test_catalogue_failure_does_not_publish_stale_models(self, client):
         from core.ai.providers.gemini import GeminiProvider
-        provider = GeminiProvider()
-        ids = [item["id"] for item in provider.list_models()]
-        self.assertEqual(ids, ["gemini-3.8-flash", "gemini-3.5-flash-lite"])
-        self.assertTrue(all(item["available"] for item in provider.list_models()))
-        client.return_value.models.list.assert_called()
-
-    @patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"})
-    @patch("core.ai.providers.gemini.genai.Client")
-    def test_definitive_404_quarantines_only_the_unavailable_model(self, client):
-        from core.ai.providers.gemini import GeminiProvider
-        provider = GeminiProvider()
-        provider._mark_model_unavailable("gemini-3.5-flash-lite", SimpleNamespace(status_code=404))
-        ids = [item["id"] for item in provider.list_models()]
-        self.assertEqual(ids, ["gemini-3.8-flash"])
+        client.return_value.models.list.side_effect = RuntimeError("catalogue unavailable")
+        self.assertEqual(GeminiProvider().list_models(), [])
 
 
 class GeminiTransientRecoveryTests(SimpleTestCase):
@@ -156,29 +156,38 @@ class GeminiTransientRecoveryTests(SimpleTestCase):
 
 class OpenAIProviderTests(SimpleTestCase):
     @patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
-    @patch("core.ai.providers.openai.OpenAIProvider._live_free_model_ids", return_value={"gpt-4o-mini"})
     @patch("core.ai.providers.openai.OpenAIProvider._request")
-    def test_catalogue_uses_api_models_and_filters_paid_and_unrelated_models(self, request, free_ids):
+    def test_catalogue_returns_all_available_chat_gpt_models_in_priority_order(self, request):
         import json
         from io import BytesIO
         from core.ai.providers.openai import OpenAIProvider
         request.return_value.__enter__.return_value = BytesIO(json.dumps({
             "data": [
-                {"id": "gpt-4o-mini"},
-                {"id": "gpt-5.4"},
-                {"id": "gpt-5.3"},
-                {"id": "gpt-5.4-codex"},
-                {"id": "text-embedding-3-large"},
-                {"id": "gpt-4.1"},
+                {"id": "gpt-4o-mini"}, {"id": "gpt-6-luna"}, {"id": "gpt-6-astra"},
+                {"id": "gpt-5.4-codex"}, {"id": "text-embedding-3-large"}, {"id": "gpt-4.1"},
             ]
         }).encode())
         models = OpenAIProvider().list_models()
-        self.assertEqual([item["id"] for item in models], ["gpt-4o-mini"])
-        self.assertTrue(all(item["provider"] == "openai" and item["free"] for item in models))
+        ids = [item["id"] for item in models]
+        self.assertIn("gpt-6-luna", ids)
+        self.assertIn("gpt-6-astra", ids)
+        self.assertIn("gpt-4o-mini", ids)
+        self.assertNotIn("gpt-5.4-codex", ids)
+        self.assertNotIn("text-embedding-3-large", ids)
         self.assertEqual(models[0]["group"], "recommended")
-        free_ids.assert_called_once()
 
     @patch.dict("os.environ", {"OPENAI_API_KEY": ""})
     def test_openai_models_are_not_exposed_without_api_key(self):
         from core.ai.providers.openai import OpenAIProvider
         self.assertEqual(OpenAIProvider().list_models(), [])
+
+
+class GeminiNetworkErrorClassificationTests(SimpleTestCase):
+    def test_html_403_is_not_misreported_as_invalid_api_key(self):
+        from core.ai.providers.gemini import GeminiProvider
+        from core.ai.exceptions import ProviderRequestError
+        class HtmlForbidden(Exception):
+            status_code = 403
+        error = HtmlForbidden("<html>403 Forbidden</html>")
+        with self.assertRaises(ProviderRequestError):
+            GeminiProvider._translate_error(error)

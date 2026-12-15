@@ -50,66 +50,32 @@ class OpenAIProvider(AIProvider):
         except (TimeoutError, OSError) as exc:
             raise ProviderUnavailableError("OpenAI connection failed or timed out.") from exc
 
-    @staticmethod
-    def _free_model_ids_from_pricing(markdown):
-        """Return only GPT models whose published standard input and output prices are both zero."""
-        prices = {}
-        row_pattern = re.compile(
-            r"^\|\s*(gpt-[a-zA-Z0-9_.-]+)(?:\s*\([^|]*\))?\s*\|\s*\$?([0-9]+(?:\.[0-9]+)?)\s*\|\s*\$?([0-9]+(?:\.[0-9]+)?)\s*\|",
-            re.MULTILINE,
-        )
-        for model_id, input_price, output_price in row_pattern.findall(markdown):
-            pair = (float(input_price), float(output_price))
-            previous = prices.get(model_id)
-            if previous is None:
-                prices[model_id] = pair
-            else:
-                prices[model_id] = (max(previous[0], pair[0]), max(previous[1], pair[1]))
-        return {model_id for model_id, pair in prices.items() if pair == (0.0, 0.0)}
-
-    def _live_free_model_ids(self):
-        request = urllib.request.Request(
-            "https://developers.openai.com/api/docs/pricing.md",
-            headers={"User-Agent": "VORNEX-SPECTRA/1.0", "Accept": "text/markdown"},
-        )
-        with urllib.request.urlopen(request, timeout=min(self.timeout, 20)) as response:
-            markdown = response.read(2_000_000).decode("utf-8", "replace")
-        return self._free_model_ids_from_pricing(markdown)
-
     def list_models(self):
         if not self.is_configured():
             return []
         try:
             with self._request("/models") as response:
                 raw = json.load(response).get("data", [])
-            # /v1/models does not include prices. Verify against OpenAI's live
-            # official pricing catalogue on every catalogue refresh; fail closed.
-            free_ids = self._live_free_model_ids()
-            available = {item.get("id", "") for item in raw}
-            excluded = ("codex", "audio", "realtime", "transcribe", "tts", "embedding", "moderation", "image", "instruct")
-            ids = [
-                name for name in available
-                if name.startswith("gpt-") and name in free_ids
-                and not any(term in name.lower() for term in excluded)
-            ]
-            ids.sort(reverse=True)
-            result = []
-            for index, model in enumerate(ids):
-                result.append({
-                    "id": model,
-                    "name": model.upper().replace("-", " "),
-                    "provider": self.name,
-                    "available": True,
-                    "free": True,
-                    "group": "recommended" if index == 0 else "general",
-                    "capability": "chat",
-                    "verification_status": "api_key_and_official_zero_price",
-                })
-            return result
+            excluded = ("codex", "audio", "realtime", "transcribe", "tts", "embedding",
+                        "moderation", "image", "instruct")
+            ids = [item.get("id", "") for item in raw
+                   if item.get("id", "").startswith("gpt-")
+                   and not any(term in item.get("id", "").lower() for term in excluded)]
+            def score(model):
+                for index, prefix in enumerate(self.PRIORITY):
+                    if model == prefix or model.startswith(prefix + "-"):
+                        tier = 0 if "-pro" in model else (2 if any(term in model for term in ("-mini", "-nano")) else 1)
+                        return index, tier
+                return 99, 9
+            ids.sort(key=lambda name: (score(name), name))
+            return [{
+                "id": model, "name": model.upper().replace("-", " "),
+                "provider": self.name, "available": True,
+                "group": "recommended" if index == 0 else ("reasoning" if any(x in model for x in ("-pro", "reasoning")) else "general"),
+                "capability": "chat", "verification_status": "listed_by_api_key",
+            } for index, model in enumerate(ids)]
         except Exception:
-            logger.exception(
-                "Could not retrieve OpenAI free-model catalogue; hiding GPT models to avoid showing paid models."
-            )
+            logger.exception("Could not retrieve OpenAI model catalogue")
             return []
 
     @staticmethod

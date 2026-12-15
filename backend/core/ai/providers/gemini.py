@@ -31,75 +31,49 @@ class GeminiProvider(AIProvider):
     def is_configured(self):
         return bool(self.api_key)
 
-    # Only models that have passed a real generation smoke test are exposed.
-    # The Google model-catalog endpoint currently returns HTTP 403 for this key,
-    # so an unverified dynamic catalogue must never populate the model picker.
-    VERIFIED_MODELS = (
-        {
-            "id": "gemini-3.8-flash",
-            "name": "Gemini 3.8 Flash",
-            "group": "recommended",
-            "capability": "chat",
-            "verification_status": "smoke_tested",
-        },
-        {
-            "id": "gemini-3.5-flash-lite",
-            "name": "Gemini 3.5 Flash Lite",
-            "group": "fast",
-            "capability": "chat",
-            "verification_status": "smoke_tested",
-        },
-    )
-
     def list_models(self):
         if not self._client:
             return []
         try:
-            api_models = list(self._client.models.list())
             candidates = []
-            for item in api_models:
-                raw_name = str(getattr(item, "name", "") or "")
-                model_id = raw_name.removeprefix("models/")
-                actions = getattr(item, "supported_actions", None) or getattr(item, "supported_generation_methods", None) or []
+            for item in self._client.models.list():
+                model_id = str(getattr(item, "name", "") or "").removeprefix("models/")
+                actions = (getattr(item, "supported_actions", None)
+                           or getattr(item, "supported_generation_methods", None) or [])
                 if not model_id.startswith("gemini-"):
                     continue
-                if actions and not any("generatecontent" in str(action).lower() for action in actions):
+                if not any("generatecontent" in str(action).lower() for action in actions):
                     continue
                 lowered = model_id.lower()
-                if not any(term in lowered for term in ("flash", "pro")):
+                excluded = ("embedding", "aqa", "robotics", "computer-use", "image",
+                            "audio", "live", "tts", "transcribe", "veo", "nano-banana")
+                if any(term in lowered for term in excluded):
                     continue
-                if any(term in lowered for term in ("embedding", "aqa", "robotics", "computer-use", "preview", "experimental", "-exp")):
-                    continue
-                candidates.append(model_id)
+                if not cache.get("spectra:disabled-model:" + model_id):
+                    candidates.append(model_id)
+
             def rank(model_id):
-                name = model_id.lower()
-                family = 0 if "pro" in name else (1 if "flash" in name and "lite" not in name else 2)
-                version_match = re.search(r"gemini-(\d+(?:\.\d+)*)", name)
-                version = tuple(int(part) for part in version_match.group(1).split(".")) if version_match else (0,)
-                return (family, tuple(-part for part in version), name)
-            candidates = sorted(set(candidates), key=rank)[:6]
-            if candidates:
-                result = []
-                for index, model_id in enumerate(candidates):
-                    group = "recommended" if index == 0 else ("reasoning" if "pro" in model_id.lower() else "fast")
-                    result.append({
-                        "id": model_id,
-                        "name": model_id.replace("-", " ").title(),
-                        "group": group,
-                        "capability": "chat",
-                        "verification_status": "listed_by_api_key",
-                        "provider": self.name,
-                        "available": True,
-                    })
-                return result
+                lowered = model_id.lower()
+                family = 0 if "pro" in lowered else (1 if "flash" in lowered and "lite" not in lowered else 2)
+                match = re.search(r"gemini-(\d+(?:\.\d+)*)", lowered)
+                version = tuple(int(x) for x in match.group(1).split(".")) if match else (0,)
+                return family, tuple(-x for x in version), lowered
+
+            candidates = sorted(set(candidates), key=rank)
+            result = []
+            for index, model_id in enumerate(candidates):
+                lowered = model_id.lower()
+                group = "recommended" if index == 0 else ("reasoning" if "pro" in lowered else ("fast" if "flash" in lowered else "general"))
+                result.append({
+                    "id": model_id, "name": model_id.replace("-", " ").title(),
+                    "group": group, "capability": "chat",
+                    "verification_status": "listed_by_api_key",
+                    "provider": self.name, "available": True,
+                })
+            return result
         except Exception:
-            logger.info("Gemini model catalogue endpoint unavailable; using smoke-tested fallback models.", exc_info=True)
-        result = []
-        for item in self.VERIFIED_MODELS:
-            if cache.get("spectra:disabled-model:" + item["id"]):
-                continue
-            result.append({**item, "provider": self.name, "available": True})
-        return result
+            logger.exception("Could not retrieve Gemini chat models from the live API catalogue.")
+            return []
 
     @staticmethod
     def _mark_model_unavailable(model, exc):
@@ -139,6 +113,10 @@ class GeminiProvider(AIProvider):
         )
         message = raw_message.lower()
         status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+        if status == 403 and ("<!doctype html" in message or "<html" in message):
+            raise ProviderRequestError(
+                "Gemini API returned an HTML 403 response. The upstream network/access layer blocked the request; this does not confirm that the API key is invalid."
+            ) from exc
         if status in (401, 403) or "api key" in message or "permission" in message:
             raise ProviderAuthenticationError("Gemini authentication failed.") from exc
         if status == 429 or "rate" in message or "quota" in message or "resource_exhausted" in message:

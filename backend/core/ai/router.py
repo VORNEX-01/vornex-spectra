@@ -23,14 +23,13 @@ class AIRouter:
     def provider_name_for_model(self, model):
         if not model:
             return None
-        for name in self.registry:
-            provider = self._provider(name)
-            if provider and provider.is_configured():
-                try:
-                    if any(item["id"] == model for item in provider.list_models()):
-                        return name
-                except Exception:
-                    logger.exception("Model catalogue lookup failed for provider %s", name)
+        lowered = model.lower()
+        if lowered.startswith("gemini-") and "gemini" in self.registry:
+            provider = self._provider("gemini")
+            return "gemini" if provider and provider.is_configured() else None
+        if lowered.startswith("gpt-") and "openai" in self.registry:
+            provider = self._provider("openai")
+            return "openai" if provider and provider.is_configured() else None
         return None
 
     def provider_for_model(self, model=None):

@@ -296,19 +296,15 @@ def ai_chat(request):
                 return JsonResponse({"error": "conversation_not_found"}, status=404)
         router = AIRouter()
         model = selected_model or (conversation.selected_model if conversation else "")
-        available_models = router.all_models()
-        available_ids = {item["id"] for item in available_models}
-        if not selected_model and model not in available_ids:
+        if not model:
+            available_models = router.all_models()
             model = next((item["id"] for item in available_models if item.get("group") == "recommended"),
                          available_models[0]["id"] if available_models else "")
         if not model:
-            return JsonResponse({"error": "no_free_or_configured_models"}, status=503)
+            return JsonResponse({"error": "no_configured_models"}, status=503)
         provider = router.provider_for_model(model)
         if not provider:
-            return JsonResponse({"error": "model_not_available", "detail": "No configured provider exposes the selected model."}, status=503)
-        allowed = {item["id"] for item in provider.list_models()}
-        if model not in allowed:
-            return JsonResponse({"error": "model_not_available"}, status=400)
+            return JsonResponse({"error": "model_not_available", "detail": "The selected model's provider is not configured."}, status=503)
 
         history = []
         if conversation:
@@ -393,19 +389,15 @@ def ai_chat_stream(request):
                 return JsonResponse({"error": "conversation_not_found"}, status=404)
         router = AIRouter()
         model = selected_model or (conversation.selected_model if conversation else "")
-        available_models = router.all_models()
-        available_ids = {item["id"] for item in available_models}
-        if not selected_model and model not in available_ids:
+        if not model:
+            available_models = router.all_models()
             model = next((item["id"] for item in available_models if item.get("group") == "recommended"),
                          available_models[0]["id"] if available_models else "")
         if not model:
-            return JsonResponse({"error": "no_free_or_configured_models"}, status=503)
+            return JsonResponse({"error": "no_configured_models"}, status=503)
         provider = router.provider_for_model(model)
         if not provider:
-            return JsonResponse({"error": "model_not_available", "detail": "No configured provider exposes the selected model."}, status=503)
-        allowed = {item["id"] for item in provider.list_models()}
-        if model not in allowed:
-            return JsonResponse({"error": "model_not_available"}, status=400)
+            return JsonResponse({"error": "model_not_available", "detail": "The selected model's provider is not configured."}, status=503)
         history = []
         if conversation:
             prior = list(conversation.messages.order_by("-created_at")[:RAW_HISTORY_LIMIT])
