@@ -1,10 +1,15 @@
 import os
+import re
+import logging
 from django.core.cache import cache
 from google import genai
 from google.genai import types
 from ..base import AIProvider
 from ..exceptions import ProviderAuthenticationError, ProviderRateLimitError, ProviderUnavailableError, ProviderRequestError
 from ..types import AIRequest, AIResponse
+
+
+logger = logging.getLogger(__name__)
 
 
 class GeminiProvider(AIProvider):
@@ -80,7 +85,18 @@ class GeminiProvider(AIProvider):
 
     @staticmethod
     def _translate_error(exc, streaming=False):
-        message = str(exc).lower()
+        raw_message = str(exc)
+        status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+        safe_message = re.sub(
+            r"(?i)(AIza[0-9A-Za-z_-]{20,}|Bearer\s+\S+|(?:api[_ -]?key|key|token)[=: ]+\S+)",
+            "[REDACTED]",
+            raw_message,
+        )
+        logger.warning(
+            "Gemini provider request failed: exception_type=%s status=%s message=%s",
+            type(exc).__name__, status, safe_message[:500],
+        )
+        message = raw_message.lower()
         status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
         if status in (401, 403) or "api key" in message or "permission" in message:
             raise ProviderAuthenticationError("Gemini authentication failed.") from exc
