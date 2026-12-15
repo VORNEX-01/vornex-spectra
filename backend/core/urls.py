@@ -8,6 +8,7 @@ from .strategy_views import strategy_memories, strategy_memory_detail, outcome_a
 from .owner_profile_views import owner_profile
 
 urlpatterns = [
+    path("health", health, name="health-no-slash"),
     path("health/", health, name="health"),
     path("auth/session/", auth_session, name="auth-session"),
     path("auth/login/", auth_login, name="auth-login"),

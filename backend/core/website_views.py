@@ -1,5 +1,6 @@
 import json
 import logging
+import threading
 from decimal import Decimal
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -14,6 +15,9 @@ from core.website_audit import WebsiteAuditError, inspect_website, inspect_websi
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
+
+# Bound concurrent Playwright jobs to protect the small production container.
+_BROWSER_AUDIT_SLOTS = threading.BoundedSemaphore(1)
 
 
 def _owner_filter(request):
@@ -82,6 +86,11 @@ def website_audits(request):
         if not prospect:
             return _error("prospect_not_found", 404)
 
+    if not _BROWSER_AUDIT_SLOTS.acquire(blocking=False):
+        response = _error("audit_busy", 429)
+        response["Retry-After"] = "15"
+        return response
+
     audit = WebsiteAudit.objects.create(
         owner=request.user if request.user.is_authenticated else None,
         prospect=prospect, submitted_url=target["url"],
@@ -139,6 +148,8 @@ def website_audits(request):
         audit.completed_at = timezone.now()
         audit.save(update_fields=["status", "error_code", "completed_at", "updated_at"])
         return _error({"code": "inspection_failed", "message": "Website inspection could not be completed."}, 502)
+    finally:
+        _BROWSER_AUDIT_SLOTS.release()
 
 
 @require_http_methods(["POST"])
@@ -167,6 +178,11 @@ def website_audit_crawl(request):
         prospect = Prospect.objects.filter(id=prospect_id, **_owner_filter(request)).first()
         if not prospect:
             return _error("prospect_not_found", 404)
+
+    if not _BROWSER_AUDIT_SLOTS.acquire(blocking=False):
+        response = _error("audit_busy", 429)
+        response["Retry-After"] = "15"
+        return response
 
     audit = WebsiteAudit.objects.create(
         owner=request.user if request.user.is_authenticated else None,
@@ -224,6 +240,8 @@ def website_audit_crawl(request):
         audit.completed_at = timezone.now()
         audit.save(update_fields=["status", "error_code", "completed_at", "updated_at"])
         return _error({"code": "crawl_failed", "message": "Website crawl could not be completed."}, 502)
+    finally:
+        _BROWSER_AUDIT_SLOTS.release()
 
 
 @require_http_methods(["GET", "DELETE"])

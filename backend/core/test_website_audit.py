@@ -234,6 +234,25 @@ class WebsiteAuditAPITests(TestCase):
         self.assertEqual(self.prospect.evidence.count(), 1)
         self.assertEqual(self.prospect.evidence.first().metadata["capture_type"], "playwright_same_host_crawl")
 
+    @patch("core.website_views._BROWSER_AUDIT_SLOTS")
+    def test_crawl_returns_retryable_429_when_browser_slot_is_busy(self, slots):
+        slots.acquire.return_value = False
+        response = self.client.post("/api/audits/crawl/", data=json.dumps({"url": "https://93.184.216.34/", "max_pages": 4}), content_type="application/json")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json()["error"], "audit_busy")
+        self.assertEqual(response["Retry-After"], "15")
+        self.assertEqual(WebsiteAudit.objects.count(), 0)
+        slots.release.assert_not_called()
+
+    @patch("core.website_views._BROWSER_AUDIT_SLOTS")
+    def test_single_page_audit_returns_retryable_429_when_browser_slot_is_busy(self, slots):
+        slots.acquire.return_value = False
+        response = self.client.post("/api/audits/", data=json.dumps({"url": "https://93.184.216.34/"}), content_type="application/json")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json()["error"], "audit_busy")
+        self.assertEqual(WebsiteAudit.objects.count(), 0)
+        slots.release.assert_not_called()
+
     def test_crawl_api_rejects_page_limit_above_cap(self):
         response = self.client.post("/api/audits/crawl/", data=json.dumps({
             "url": "https://93.184.216.34/", "max_pages": 100,
