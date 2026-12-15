@@ -1289,3 +1289,12 @@ Review the suggested VORNEX profile in the Strategy workspace and use “تأی�
 - Refined conversation width, message spacing and surfaces, composer sizing, and replaced the text-arrow send control with a Telegram-style paper-plane SVG.
 - Validation: 59 focused backend tests passed; Django system check and migration drift check passed; frontend TypeScript check and Vite production build passed; `git diff --check` clean.
 - Remaining provider limitation: if both verified Gemini models are unavailable simultaneously, AI interpretation can still be temporarily unavailable. The website crawl itself is stored separately and can be analyzed again after provider recovery.
+
+
+## Milestone: resilient root-page crawl completion (2026-12-15)
+- Root-page inspection success is now tracked independently from screenshot capture; screenshot failure no longer incorrectly marks a successfully inspected homepage as a failed crawl.
+- Desktop and mobile screenshot capture failures are isolated and logged; the crawl can complete without optional screenshots.
+- Root-page failure records retain the underlying inspection error code and message instead of replacing every failure with a generic crawl error.
+- Audit persistence now safely skips absent screenshot files.
+- Regression coverage verifies a successful root-page crawl when screenshots are unavailable.
+- Validation: 60 website-audit, AI-analysis, and AI-provider tests passed; Django system check and migration drift check passed; live local crawl of VORNEX Atelier completed successfully (1 page, 0 failed, 0 same-host navigable links).

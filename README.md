@@ -63,3 +63,6 @@ No paid services, public release, outbound outreach, or external publishing shou
 
 ## Reliability and chat UX
 Gemini transient 503/429 failures are retried with bounded backoff and an alternate verified model is attempted before an analysis request is marked unavailable. Website crawl results are persisted independently, so a temporary AI-provider outage does not erase the crawl and the analysis can be retried. The chat workspace uses a single centered audit-progress indicator and a responsive, wider conversation layout.
+
+
+Crawler reliability: homepage inspection completion is independent of optional desktop/mobile screenshot capture. Screenshot capture failures are recorded without discarding valid page findings, and root-page failures preserve their specific diagnostic code/message.

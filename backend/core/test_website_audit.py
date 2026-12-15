@@ -699,3 +699,16 @@ class DeeperTechnicalSignalFindingTests(TestCase):
         self.assertNotIn("High known resource transfer volume", titles)
         self.assertNotIn("Slow sampled time to first byte", titles)
         self.assertNotIn("Slow sampled first contentful paint", titles)
+
+
+class ScreenshotOptionalCrawlRegressionTests(TestCase):
+    @patch("core.website_audit._discover_sitemap_urls", return_value={"documents": [], "candidates": [], "errors": []})
+    @patch("core.website_audit._load_robots_policy", return_value={"state": "missing", "status": 404, "rules": [], "sitemaps": []})
+    @patch("core.website_audit.inspect_website")
+    def test_root_page_succeeds_without_screenshot(self, inspect, robots, sitemap):
+        root = "https://93.184.216.34/"
+        inspect.return_value = {"result": {"submitted_url": root, "final_url": root, "http_status": 200, "title": "Root", "observed_at": datetime(2026, 12, 13, tzinfo=dt_timezone.utc).isoformat(), "page_data": {"link_urls": []}, "findings": [], "scope": "test"}, "screenshot": None, "mobile_screenshot": None}
+        inspection = inspect_website_crawl(root, max_pages=5)
+        self.assertEqual(inspection["result"]["crawl"]["pages_inspected"], 1)
+        self.assertEqual(inspection["result"]["crawl"]["pages_failed"], 0)
+        self.assertIsNone(inspection["screenshot"])

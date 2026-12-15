@@ -583,14 +583,22 @@ def inspect_website(raw_url, timeout_ms=20000, capture_screenshots=True):
             # Capture screenshots only for the crawl root; subpages still receive structural/mobile metrics.
             screenshot = None
             if capture_screenshots:
-                page.wait_for_timeout(650)
-                screenshot = page.screenshot(type="jpeg", quality=78, full_page=False, animations="disabled")
+                try:
+                    page.wait_for_timeout(650)
+                    screenshot = page.screenshot(type="jpeg", quality=78, full_page=False, animations="disabled")
+                except Exception as exc:
+                    logger.warning("Desktop screenshot capture failed for %s: %s", page.url, type(exc).__name__)
+                    screenshot = None
             page.set_viewport_size({"width": 390, "height": 844})
             page.wait_for_timeout(120)
             mobile_screenshot = None
             if capture_screenshots:
-                page.wait_for_timeout(230)
-                mobile_screenshot = page.screenshot(type="jpeg", quality=78, full_page=False, animations="disabled")
+                try:
+                    page.wait_for_timeout(230)
+                    mobile_screenshot = page.screenshot(type="jpeg", quality=78, full_page=False, animations="disabled")
+                except Exception as exc:
+                    logger.warning("Mobile screenshot capture failed for %s: %s", page.url, type(exc).__name__)
+                    mobile_screenshot = None
             page_data["mobile_layout"] = page.evaluate("""() => {
               const width = window.innerWidth;
               const visible = [...document.querySelectorAll('body *')].filter(el => {
@@ -954,6 +962,7 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_ca
     root_screenshot = None
     root_mobile_screenshot = None
     root_page_data = {}
+    root_inspected = False
     discovered_link_count = 0
     skipped_robots_disallowed = {
         item["url"] for item in sitemap["errors"] if item.get("reason") == "robots_disallowed"
@@ -1000,16 +1009,17 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_ca
                 skipped_robots_disallowed.add(target["url"])
                 continue
             inspection = inspect_website(
-                target["url"], timeout_ms=timeout_ms, capture_screenshots=(root_screenshot is None)
+                target["url"], timeout_ms=timeout_ms, capture_screenshots=not root_inspected
             )
             result = inspection["result"]
             final = validate_target_url(result.get("final_url") or target["url"])
             if final["host"] != root_host or final["scheme"] != root_target["scheme"]:
                 continue
-            if root_screenshot is None:
-                root_screenshot = inspection["screenshot"]
-                root_mobile_screenshot = inspection.get("mobile_screenshot")
+            if not root_inspected:
+                root_inspected = True
                 root_page_data = result.get("page_data", {})
+                root_screenshot = inspection.get("screenshot")
+                root_mobile_screenshot = inspection.get("mobile_screenshot")
             status = result.get("http_status")
             summary = result.get("page_data", {}).get("content_summary", {})
             page_summaries.append({
@@ -1066,11 +1076,16 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=20000, progress_ca
             pages.append({
                 "url": current_url, "final_url": None, "http_status": None,
                 "title": "", "finding_count": 0, "status": "failed",
-                "error_code": exc.code,
+                "error_code": exc.code, "error_message": exc.message,
             })
 
-    if root_screenshot is None:
-        raise WebsiteAuditError("crawl_failed", "The root page could not be inspected.", 502)
+    if not root_inspected:
+        root_failure = next((item for item in pages if item.get("url") == root_url), {})
+        raise WebsiteAuditError(
+            root_failure.get("error_code", "crawl_failed"),
+            root_failure.get("error_message") or "The root page could not be inspected.",
+            502,
+        )
 
     emit_progress("consolidating", "تجمیع شواهد، خطاها و یافته‌های صفحات", 82, root_url)
     observed_at = timezone.now().isoformat()

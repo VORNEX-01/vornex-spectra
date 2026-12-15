@@ -174,7 +174,8 @@ def _run_website_audit(audit_id, target_url, max_pages, prospect_id=None):
         audit.completed_at=timezone.now()
         audit.progress={"stage":"crawl_completed","message":"بررسی فنی صفحات تکمیل شد","percent":86,
                         "pages_completed":result.get("crawl",{}).get("pages_inspected",0),"pages_total":max_pages}
-        audit.screenshot.save(f"{audit.id}.jpg",ContentFile(inspection["screenshot"]),save=False)
+        if inspection.get("screenshot"):
+            audit.screenshot.save(f"{audit.id}.jpg",ContentFile(inspection["screenshot"]),save=False)
         if inspection.get("mobile_screenshot"):
             audit.mobile_screenshot.save(f"{audit.id}-mobile.jpg",ContentFile(inspection["mobile_screenshot"]),save=False)
         with transaction.atomic():
