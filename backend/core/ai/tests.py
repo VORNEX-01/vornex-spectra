@@ -156,8 +156,9 @@ class GeminiTransientRecoveryTests(SimpleTestCase):
 
 class OpenAIProviderTests(SimpleTestCase):
     @patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
+    @patch("core.ai.providers.openai.OpenAIProvider._live_free_model_ids", return_value={"gpt-4o-mini"})
     @patch("core.ai.providers.openai.OpenAIProvider._request")
-    def test_catalogue_uses_api_models_and_filters_unrelated_models(self, request):
+    def test_catalogue_uses_api_models_and_filters_paid_and_unrelated_models(self, request, free_ids):
         import json
         from io import BytesIO
         from core.ai.providers.openai import OpenAIProvider
@@ -172,9 +173,10 @@ class OpenAIProviderTests(SimpleTestCase):
             ]
         }).encode())
         models = OpenAIProvider().list_models()
-        self.assertEqual([item["id"] for item in models], ["gpt-5.4", "gpt-5.3", "gpt-4.1", "gpt-4o-mini"])
-        self.assertTrue(all(item["provider"] == "openai" for item in models))
+        self.assertEqual([item["id"] for item in models], ["gpt-4o-mini"])
+        self.assertTrue(all(item["provider"] == "openai" and item["free"] for item in models))
         self.assertEqual(models[0]["group"], "recommended")
+        free_ids.assert_called_once()
 
     @patch.dict("os.environ", {"OPENAI_API_KEY": ""})
     def test_openai_models_are_not_exposed_without_api_key(self):

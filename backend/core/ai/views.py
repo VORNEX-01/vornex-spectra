@@ -296,10 +296,13 @@ def ai_chat(request):
                 return JsonResponse({"error": "conversation_not_found"}, status=404)
         router = AIRouter()
         model = selected_model or (conversation.selected_model if conversation else "")
-        if not model:
-            available_models = router.all_models()
+        available_models = router.all_models()
+        available_ids = {item["id"] for item in available_models}
+        if not selected_model and model not in available_ids:
             model = next((item["id"] for item in available_models if item.get("group") == "recommended"),
                          available_models[0]["id"] if available_models else "")
+        if not model:
+            return JsonResponse({"error": "no_free_or_configured_models"}, status=503)
         provider = router.provider_for_model(model)
         if not provider:
             return JsonResponse({"error": "model_not_available", "detail": "No configured provider exposes the selected model."}, status=503)
@@ -390,10 +393,13 @@ def ai_chat_stream(request):
                 return JsonResponse({"error": "conversation_not_found"}, status=404)
         router = AIRouter()
         model = selected_model or (conversation.selected_model if conversation else "")
-        if not model:
-            available_models = router.all_models()
+        available_models = router.all_models()
+        available_ids = {item["id"] for item in available_models}
+        if not selected_model and model not in available_ids:
             model = next((item["id"] for item in available_models if item.get("group") == "recommended"),
                          available_models[0]["id"] if available_models else "")
+        if not model:
+            return JsonResponse({"error": "no_free_or_configured_models"}, status=503)
         provider = router.provider_for_model(model)
         if not provider:
             return JsonResponse({"error": "model_not_available", "detail": "No configured provider exposes the selected model."}, status=503)
