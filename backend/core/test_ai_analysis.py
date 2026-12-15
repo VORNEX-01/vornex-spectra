@@ -105,6 +105,69 @@ class WebsiteAIAnalysisTests(TestCase):
         self.assertEqual(len(self.audit.result["ai_analysis"]["opportunities"]), 1)
 
     @patch("core.ai_analysis_views.generate_text")
+    def test_blocked_page_cannot_become_a_business_or_visual_analysis(self, generate):
+        self.audit.result["page_data"] = {
+            "title": "",
+            "access_state": {
+                "detected": True,
+                "kind": "security_challenge",
+                "provider": "cloudflare",
+                "http_status": 403,
+                "signals": ["just a moment"],
+            },
+        }
+        self.audit.result["page_summaries"] = []
+        self.audit.result["findings"] = [{
+            "category": "availability",
+            "severity": "medium",
+            "title": "Access restricted",
+            "description": "HTTP 403",
+            "business_impact": "Crawler could not access content.",
+            "recommendation": "Request authorized crawler access.",
+            "confidence": 0.99,
+            "evidence": {"source_url": "https://example.test/", "observation": "HTTP 403"},
+        }]
+        self.audit.http_status = 403
+        self.audit.save(update_fields=["result", "http_status"])
+        generate.return_value = AIResponse(
+            text=json.dumps({
+                "executive_summary": "The site sells software.",
+                "overall_assessment": "strong",
+                "opportunities": [{
+                    "finding_indexes": [0], "priority": "high", "title": "Improve SEO",
+                    "evidence": "Missing metadata", "business_implication": "More sales",
+                    "recommended_action": "Add metadata", "effort": "low", "confidence": 0.9,
+                }],
+                "company_snapshot": [{
+                    "field": "products_services", "claim": "Software services",
+                    "source_url": "https://example.test/", "supporting_quote": "Invented quote for test",
+                }],
+                "visual_summary": "The page has a clean layout.",
+                "visual_strengths": ["Clear navigation"],
+                "visual_review": [{
+                    "category": "layout", "severity": "low", "viewport": "desktop",
+                    "page_url": "https://example.test/", "location": "Header",
+                    "observation": "Looks clean", "user_impact": "Good",
+                    "recommendation": "Keep it", "confidence": 0.8,
+                }],
+                "limitations": [],
+                "next_step": "Optimize metadata",
+            }),
+            provider="gemini", model="gemini-3.8-flash",
+        )
+        response = self.client.post(reverse("website-audit-ai-analysis", args=[self.audit.id]))
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["overall_assessment"], "insufficient_evidence")
+        self.assertEqual(payload["opportunities"], [])
+        self.assertEqual(payload["company_snapshot"], [])
+        self.assertEqual(payload["visual_review"], [])
+        self.assertEqual(payload["visual_strengths"], [])
+        self.assertIn("چالش امنیتی", payload["limitations"][0])
+        self.assertIn("محتوای واقعی صفحه", payload["executive_summary"])
+        generate.assert_not_called()
+
+    @patch("core.ai_analysis_views.generate_text")
     def test_visual_review_uses_saved_screenshot_attachment(self, generate):
         from django.core.files.base import ContentFile
         # Valid 1x1 transparent PNG used only to verify the multimodal attachment path.

@@ -15,6 +15,44 @@ from playwright.sync_api import Error as PlaywrightError, sync_playwright
 logger = logging.getLogger(__name__)
 
 
+def _detect_access_challenge(status, headers, title, body_text):
+    """Identify HTTP access failures and common anti-bot challenge interstitials."""
+    normalized_headers = {
+        str(key).lower(): str(value).lower()
+        for key, value in (headers or {}).items()
+    }
+    sample = " ".join((str(title or ""), str(body_text or "")[:12000])).lower()
+    signals = (
+        "just a moment",
+        "performing security verification",
+        "checking your browser",
+        "verify you are human",
+        "attention required! | cloudflare",
+        "cf-chl-",
+        "/cdn-cgi/challenge-platform/",
+        "security challenge",
+        "complete the security check",
+        "enable javascript and cookies to continue",
+    )
+    matched = [signal for signal in signals if signal in sample]
+    cloudflare_challenge = "challenge" in normalized_headers.get("cf-mitigated", "")
+    blocked_status = status in (401, 403, 429)
+    detected = bool(cloudflare_challenge or matched or blocked_status)
+    if not detected:
+        return {"detected": False, "kind": None, "provider": None, "http_status": status, "signals": []}
+    kind = "security_challenge" if cloudflare_challenge or matched else "access_denied"
+    provider = "cloudflare" if (
+        cloudflare_challenge or "cloudflare" in sample or "cf-chl-" in sample
+    ) else "unknown"
+    return {
+        "detected": True,
+        "kind": kind,
+        "provider": provider,
+        "http_status": status,
+        "signals": matched[:5] or [f"http_{status}"],
+    }
+
+
 class WebsiteAuditError(Exception):
     def __init__(self, code, message, status=400):
         self.code = code
@@ -88,6 +126,34 @@ def build_findings(url, page_data, response_status, headers, observed_at):
             "business_impact": impact, "recommendation": recommendation,
             "confidence": confidence, "evidence": evidence,
         })
+
+    access_state = page_data.get("access_state") or {}
+    if access_state.get("detected") or (response_status is not None and response_status >= 400):
+        status = response_status if response_status is not None else access_state.get("http_status")
+        kind = access_state.get("kind") or "http_error"
+        title = (
+            "صفحه پشت چالش امنیتی یا ضدربات قرار دارد"
+            if kind == "security_challenge"
+            else "دسترسی خزنده به صفحه رد شد"
+            if kind == "access_denied"
+            else "صفحه با خطای HTTP پاسخ داد"
+        )
+        detail = (
+            f"نوع محدودیت: {kind}؛ ارائه‌دهنده: {access_state.get('provider') or 'نامشخص'}؛ "
+            f"وضعیت HTTP: {status if status is not None else 'نامشخص'}."
+        )
+        add(
+            "availability",
+            "high" if status is not None and status >= 500 else "medium",
+            title,
+            detail,
+            "خزنده نتوانست محتوای واقعی صفحه را دریافت کند؛ این مشاهده به‌تنهایی ثابت نمی‌کند بازدیدکنندگان انسانی نیز مسدود هستند.",
+            "دسترسی خزنده را از طریق مدیر سایت یا فرایند رسمی مجاز بررسی کنید. چالش امنیتی را دور نزنید.",
+            confidence=0.99,
+            evidence_detail={"access_state": access_state, "http_status": status},
+        )
+        return findings
+
 
     if response_status is not None and response_status >= 400:
         add("availability", "high" if response_status >= 500 else "medium",
@@ -304,7 +370,7 @@ def build_findings(url, page_data, response_status, headers, observed_at):
 def inspect_keyboard_focus(page, max_steps=40):
     """Sample real Tab navigation without activating links, buttons, or form controls."""
     max_steps = max(1, min(int(max_steps), 60))
-    candidate_count = page.evaluate("""() => {
+    candidate_count = page.evaluate(r"""() => {
       const selector = 'a[href],area[href],button,input:not([type="hidden"]),select,textarea,iframe,[tabindex],[contenteditable="true"],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="menuitem"]';
       return [...document.querySelectorAll(selector)].filter(el => {
         const style = getComputedStyle(el);
@@ -317,7 +383,7 @@ def inspect_keyboard_focus(page, max_steps=40):
     cycle_detected = False
     for step in range(max_steps):
         page.keyboard.press("Tab")
-        state = page.evaluate("""() => {
+        state = page.evaluate(r"""() => {
           const el = document.activeElement;
           if (!el || el === document.body || el === document.documentElement) return null;
           const selector = 'a[href],area[href],button,input:not([type="hidden"]),select,textarea,iframe,[tabindex],[contenteditable="true"],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="menuitem"]';
@@ -435,7 +501,60 @@ def inspect_website(raw_url, timeout_ms=20000, capture_screenshots=True):
             page.route("**/*", guard_request)
             response = page.goto(target["url"], wait_until="domcontentloaded", timeout=timeout_ms)
             page.wait_for_timeout(180 if not capture_screenshots else 300)
-            page_data = page.evaluate("""() => {
+            response_status = response.status if response else None
+            response_headers = {
+                key.lower(): value for key, value in (response.headers.items() if response else [])
+            }
+            initial_title = page.title()
+            try:
+                initial_body_text = page.locator("body").inner_text(timeout=1500)
+            except Exception:
+                initial_body_text = ""
+            access_state = _detect_access_challenge(
+                response_status, response_headers, initial_title, initial_body_text
+            )
+            if access_state["detected"] or (
+                response_status is not None and response_status >= 400
+            ):
+                observed_at = timezone.now()
+                page_data = {
+                    "title": "",
+                    "description": "",
+                    "access_state": access_state,
+                    "content_summary": {
+                        "headings": [], "paragraphs": [],
+                        "calls_to_action": [], "navigation_labels": [],
+                    },
+                    "link_urls": [],
+                    "links_count": 0,
+                }
+                findings = build_findings(
+                    page.url, page_data, response_status, response_headers, observed_at
+                )
+                result = {
+                    "submitted_url": target["url"],
+                    "final_url": page.url,
+                    "http_status": response_status,
+                    "title": "",
+                    "description": "",
+                    "observed_at": observed_at.isoformat(),
+                    "page_data": page_data,
+                    "response_headers": {
+                        key: response_headers[key] for key in (
+                            "content-security-policy", "x-content-type-options",
+                            "referrer-policy", "strict-transport-security",
+                            "x-frame-options", "permissions-policy",
+                        ) if key in response_headers
+                    },
+                    "request_count": request_counter["count"],
+                    "findings": findings,
+                    "scope": "access-restricted page; page content, SEO, accessibility, performance, and visual checks were not assessed; passive inspection only",
+                }
+                context.close()
+                browser.close()
+                browser = None
+                return {"result": result, "screenshot": None, "mobile_screenshot": None}
+            page_data = page.evaluate(r"""
               const text = (value) => (value || '').trim();
               const images = [...document.images];
               const buttons = [...document.querySelectorAll('button,[role="button"]')];
@@ -609,7 +728,7 @@ def inspect_website(raw_url, timeout_ms=20000, capture_screenshots=True):
                 except Exception as exc:
                     logger.warning("Mobile screenshot capture failed for %s: %s", page.url, type(exc).__name__)
                     mobile_screenshot = None
-            page_data["mobile_layout"] = page.evaluate("""() => {
+            page_data["mobile_layout"] = page.evaluate(r"""() => {
               const width = window.innerWidth;
               const visible = [...document.querySelectorAll('body *')].filter(el => {
                 const r = el.getBoundingClientRect();
@@ -664,8 +783,8 @@ def inspect_website(raw_url, timeout_ms=20000, capture_screenshots=True):
                 page_data["keyboard_focus_candidate_count"] = page_data["keyboard_focus"]["candidate_count"]
                 page_data["keyboard_focus_focused_count"] = page_data["keyboard_focus"]["focused_count"]
                 page_data["keyboard_focus_missing_indicator_count"] = page_data["keyboard_focus"]["missing_indicator_count"]
-            headers = {key.lower(): value for key, value in (response.headers.items() if response else [])}
-            status = response.status if response else None
+            headers = response_headers
+            status = response_status
             observed_at = timezone.now()
             findings = build_findings(page.url, page_data, status, headers, observed_at)
             result = {
@@ -967,6 +1086,7 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=15000, progress_ca
     queue = deque([root_url])
     queued = {root_url}
     queued_from = {root_url: root_url}
+    queued_source_kind = {root_url: "root"}
     visited = set()
     broken_links = []
     page_findings = []
@@ -1002,6 +1122,7 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=15000, progress_ca
         if normalized not in queued:
             queued.add(normalized)
             queued_from[normalized] = item["from_sitemap"]
+            queued_source_kind[normalized] = "sitemap"
             if len(queue) < max_pages:
                 queue.append(normalized)
     pages_total_estimate = len(queued)
@@ -1035,37 +1156,50 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=15000, progress_ca
                 root_screenshot = inspection.get("screenshot")
                 root_mobile_screenshot = inspection.get("mobile_screenshot")
             status = result.get("http_status")
-            summary = result.get("page_data", {}).get("content_summary", {})
-            page_summaries.append({
-                "url": result.get("final_url") or target["url"],
-                "title": result.get("title", ""),
-                "headings": summary.get("headings", [])[:15],
-                "paragraphs": summary.get("paragraphs", [])[:20],
-                "calls_to_action": summary.get("calls_to_action", [])[:15],
-                "navigation_labels": summary.get("navigation_labels", [])[:12],
-                "mobile_layout": result.get("page_data", {}).get("mobile_layout", {}),
-                "links_missing_name": result.get("page_data", {}).get("links_missing_name", 0),
-                "links_missing_name_items": result.get("page_data", {}).get("links_missing_name_items", [])[:20],
-                "keyboard_focus_missing_indicator_count": result.get("page_data", {}).get("keyboard_focus_missing_indicator_count"),
-            })
+            page_data = result.get("page_data", {})
+            access_state = page_data.get("access_state") or {}
+            page_failed = bool(access_state.get("detected") or (status is not None and status >= 400))
+            if not page_failed:
+                summary = page_data.get("content_summary", {})
+                page_summaries.append({
+                    "url": result.get("final_url") or target["url"],
+                    "title": result.get("title", ""),
+                    "headings": summary.get("headings", [])[:15],
+                    "paragraphs": summary.get("paragraphs", [])[:20],
+                    "calls_to_action": summary.get("calls_to_action", [])[:15],
+                    "navigation_labels": summary.get("navigation_labels", [])[:12],
+                    "mobile_layout": page_data.get("mobile_layout", {}),
+                    "links_missing_name": page_data.get("links_missing_name", 0),
+                    "links_missing_name_items": page_data.get("links_missing_name_items", [])[:20],
+                    "keyboard_focus_missing_indicator_count": page_data.get("keyboard_focus_missing_indicator_count"),
+                })
             pages.append({
                 "url": target["url"], "final_url": result.get("final_url"),
                 "http_status": status, "title": result.get("title", ""),
-                "finding_count": len(result.get("findings", [])), "status": "completed",
+                "finding_count": len(result.get("findings", [])),
+                "status": "failed" if page_failed else "completed",
+                **({"error_code": "access_restricted" if access_state.get("detected") else "http_error"} if page_failed else {}),
             })
             for finding in result.get("findings", []):
                 item = dict(finding)
                 item["evidence"]["source_url"] = result.get("final_url") or target["url"]
                 page_findings.append(item)
             completed_count = sum(1 for item in pages if item.get("status") == "completed")
-            emit_progress("crawling", f"بررسی {completed_count} صفحه تکمیل شد", 14 + (64 * completed_count // max(1, pages_total_estimate)), target["url"])
-            if status is not None and status >= 400:
+            emit_progress("crawling", f"بررسی {completed_count} صفحه انجام شد", 14 + (64 * completed_count // max(1, pages_total_estimate)), target["url"])
+            if (
+                page_failed
+                and not access_state.get("detected")
+                and target["url"] != root_url
+                and queued_source_kind.get(target["url"]) == "internal_link"
+                and status is not None
+            ):
                 broken_links.append({
                     "url": target["url"], "http_status": status,
                     "source_page": queued_from.get(target["url"], root_url),
-                    "reason": "HTTP error response",
+                    "reason": "Internal link destination returned an HTTP error",
                 })
-            links = result.get("page_data", {}).get("link_urls", [])
+            links = page_data.get("link_urls", [])
+
             for link in links:
                 absolute = urldefrag(urljoin(result.get("final_url") or target["url"], link))[0]
                 try:
@@ -1086,6 +1220,7 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=15000, progress_ca
                         queued.add(normalized)
                         pages_total_estimate = len(queued)
                         queued_from[normalized] = target["url"]
+                        queued_source_kind[normalized] = "internal_link"
                         if len(visited) + len(queue) < max_pages:
                             queue.append(normalized)
                     else:
@@ -1121,10 +1256,10 @@ def inspect_website_crawl(raw_url, max_pages=5000, timeout_ms=15000, progress_ca
         unique_findings.append({
             "category": "broken_link",
             "severity": "medium" if broken["http_status"] < 500 else "high",
-            "state": "observed", "title": "Internal page returned an HTTP error",
-            "description": f"{broken['url']} returned HTTP {broken['http_status']}.",
-            "business_impact": "Visitors following this internal link may reach an unavailable page.",
-            "recommendation": "Review the destination URL and restore the page or update/remove the internal link.",
+            "state": "observed", "title": "پیوند داخلی به صفحه‌ای با خطای HTTP می‌رسد",
+            "description": f"نشانی {broken['url']} با وضعیت HTTP {broken['http_status']} پاسخ داد.",
+            "business_impact": "کاربرانی که این پیوند داخلی را دنبال می‌کنند ممکن است به صفحه‌ای در دسترس‌نباشند.",
+            "recommendation": "نشانی مقصد را بررسی کنید و در صورت حذف یا جابه‌جایی صفحه، پیوند را اصلاح یا حذف کنید.",
             "confidence": 0.99,
             "evidence": {
                 "source_url": broken["source_page"], "observed_at": observed_at,

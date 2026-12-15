@@ -15,7 +15,10 @@ export function buildAuditMarkdown(a: any, r: any) {
   const sortedItems = [...items].sort((a: any, b: any) => (priorityRank[a.priority] ?? 3) - (priorityRank[b.priority] ?? 3));
   const mainItems = sortedItems.slice(0, 5);
   const optional = sortedItems.slice(5, 8);
-  const pages = a?.result?.crawl?.pages_inspected ?? a?.result?.crawl?.pages?.length ?? 1;
+  const crawlData = a?.result?.crawl;
+  const pages = crawlData
+    ? (crawlData.pages_inspected ?? 0) + (crawlData.pages_failed ?? Math.max(0, (crawlData.pages?.length ?? 0) - (crawlData.pages_inspected ?? 0)))
+    : 1;
   const out = [
     '# گزارش بررسی وب‌سایت',
     `**آدرس:** ${a?.final_url || a?.submitted_url || 'نامشخص'} · **صفحات بررسی‌شده:** ${pages}`,

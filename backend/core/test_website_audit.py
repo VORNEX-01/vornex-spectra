@@ -10,7 +10,7 @@ from core.models import Prospect, ProspectEvidence, ProspectFinding, WebsiteAudi
 from core.website_audit import (
     WebsiteAuditError, build_findings, inspect_website_crawl, validate_target_url,
     _load_robots_policy, _robots_allows, _parse_sitemap_document, _discover_sitemap_urls, _parse_robots_rules,
-    inspect_keyboard_focus, _crawl_page_priority,
+    inspect_keyboard_focus, _crawl_page_priority, _detect_access_challenge,
 )
 
 
@@ -67,6 +67,105 @@ class WebsiteTargetValidationTests(TestCase):
         self.assertTrue(all(item["evidence"]["source_url"] == "https://example.com/" for item in findings))
         self.assertTrue(all(item["evidence"]["observed_at"] == observed.isoformat() for item in findings))
 
+
+    def test_access_challenge_detection_uses_status_headers_and_interstitial_signals(self):
+        cloudflare = _detect_access_challenge(
+            200, {"cf-mitigated": "challenge"}, "Just a moment...", "Performing security verification"
+        )
+        self.assertTrue(cloudflare["detected"])
+        self.assertEqual(cloudflare["kind"], "security_challenge")
+        self.assertEqual(cloudflare["provider"], "cloudflare")
+
+        forbidden = _detect_access_challenge(403, {}, "Access denied", "Request blocked")
+        self.assertTrue(forbidden["detected"])
+        self.assertEqual(forbidden["kind"], "access_denied")
+
+        ordinary = _detect_access_challenge(200, {}, "Example", "Normal website content")
+        self.assertFalse(ordinary["detected"])
+
+    @patch("core.website_audit.sync_playwright")
+    def test_inspection_short_circuits_cloudflare_challenge_before_dom_analysis(self, playwright_factory):
+        class Response:
+            status = 403
+            headers = {"server": "cloudflare", "cf-mitigated": "challenge"}
+
+        class Body:
+            def inner_text(self, timeout=None):
+                return "Performing security verification"
+
+        class Page:
+            url = "https://93.184.216.34/"
+
+            def route(self, *args, **kwargs):
+                pass
+
+            def goto(self, *args, **kwargs):
+                return Response()
+
+            def wait_for_timeout(self, *args, **kwargs):
+                pass
+
+            def title(self):
+                return "Just a moment..."
+
+            def locator(self, selector):
+                return Body()
+
+        class Context:
+            def new_page(self):
+                return Page()
+
+            def close(self):
+                pass
+
+        class Browser:
+            def new_context(self, **kwargs):
+                return Context()
+
+            def close(self):
+                pass
+
+        class Chromium:
+            def launch(self, **kwargs):
+                return Browser()
+
+        class Playwright:
+            chromium = Chromium()
+
+        class Manager:
+            def __enter__(self):
+                return Playwright()
+
+            def __exit__(self, *args):
+                pass
+
+        playwright_factory.return_value = Manager()
+        from core.website_audit import inspect_website
+        inspected = inspect_website("https://93.184.216.34/", capture_screenshots=False)
+        result = inspected["result"]
+        self.assertEqual(result["http_status"], 403)
+        self.assertTrue(result["page_data"]["access_state"]["detected"])
+        self.assertEqual([item["category"] for item in result["findings"]], ["availability"])
+        self.assertIsNone(inspected["screenshot"])
+        self.assertIsNone(inspected["mobile_screenshot"])
+
+    def test_blocked_page_produces_only_one_availability_finding(self):
+        observed = datetime(2026, 12, 13, tzinfo=dt_timezone.utc)
+        data = {
+            "title": "",
+            "description": "",
+            "access_state": {
+                "detected": True,
+                "kind": "security_challenge",
+                "provider": "cloudflare",
+                "http_status": 200,
+                "signals": ["just a moment"],
+            },
+        }
+        findings = build_findings("https://example.com/", data, 200, {}, observed)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["category"], "availability")
+        self.assertNotIn("seo", {item["category"] for item in findings})
 
     def test_deeper_seo_accessibility_and_performance_findings_are_evidence_backed(self):
         observed = datetime(2026, 12, 13, tzinfo=dt_timezone.utc)
@@ -164,7 +263,8 @@ class WebsiteCrawlTests(TestCase):
         ]
         progress = []
         result = inspect_website_crawl(root, max_pages=5, progress_callback=progress.append)["result"]
-        self.assertEqual(result["crawl"]["pages_inspected"], 3)
+        self.assertEqual(result["crawl"]["pages_inspected"], 2)
+        self.assertEqual(result["crawl"]["pages_failed"], 1)
         self.assertEqual(result["crawl"]["internal_links_discovered"], 3)
         self.assertEqual(len(result["crawl"]["broken_links"]), 1)
         self.assertEqual(result["crawl"]["broken_links"][0]["url"], broken)
@@ -174,7 +274,47 @@ class WebsiteCrawlTests(TestCase):
         stages = {item["stage"] for item in progress}
         self.assertTrue({"preparing", "robots", "discovery", "crawling", "consolidating"}.issubset(stages))
         self.assertEqual(progress[-1]["percent"], 82)
-        self.assertEqual(progress[-1]["pages_completed"], 3)
+        self.assertEqual(progress[-1]["pages_completed"], 2)
+
+    @patch("core.website_audit._discover_sitemap_urls", return_value={"documents": [], "candidates": [], "errors": []})
+    @patch("core.website_audit._load_robots_policy", return_value={"state": "missing", "status": 404, "parser": None, "sitemaps": []})
+    @patch("core.website_audit.inspect_website")
+    def test_blocked_root_is_reported_as_failed_without_fake_content_or_broken_link(self, inspect, robots, sitemap):
+        root = "https://93.184.216.34/"
+        inspect.return_value = {
+            "result": {
+                "submitted_url": root,
+                "final_url": root,
+                "http_status": 403,
+                "title": "",
+                "page_data": {
+                    "title": "",
+                    "access_state": {
+                        "detected": True,
+                        "kind": "security_challenge",
+                        "provider": "cloudflare",
+                        "http_status": 403,
+                        "signals": ["just a moment"],
+                    },
+                    "content_summary": {"headings": [], "paragraphs": [], "calls_to_action": [], "navigation_labels": []},
+                    "link_urls": [],
+                },
+                "findings": [{
+                    "category": "availability",
+                    "title": "Security challenge",
+                    "evidence": {"source_url": root},
+                }],
+            },
+            "screenshot": None,
+            "mobile_screenshot": None,
+        }
+        result = inspect_website_crawl(root, max_pages=5)["result"]
+        self.assertEqual(result["crawl"]["pages_inspected"], 0)
+        self.assertEqual(result["crawl"]["pages_failed"], 1)
+        self.assertEqual(result["crawl"]["pages"][0]["status"], "failed")
+        self.assertEqual(result["crawl"]["broken_links"], [])
+        self.assertEqual(result["page_summaries"], [])
+        self.assertEqual([item["category"] for item in result["findings"]], ["availability"])
 
     def test_crawl_prioritizes_commercial_pages(self):
         self.assertLess(_crawl_page_priority("https://example.com/contact"), _crawl_page_priority("https://example.com/blog"))

@@ -5,6 +5,7 @@ from core.ai.views import ai_chat_stream
 
 
 class _StreamingProvider:
+    name = "gemini"
     model = "gemini-3.8-flash"
     def is_configured(self):
         return True
@@ -17,8 +18,8 @@ class _StreamingProvider:
 
 
 class _StreamingRouter:
-    def _provider(self, name):
-        return _StreamingProvider()
+    def provider_for_model(self, model):
+        return _StreamingProvider() if model == "gemini-3.8-flash" else None
 
 
 @override_settings(DEBUG=True)
